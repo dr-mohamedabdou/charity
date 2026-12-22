@@ -104,7 +104,7 @@ change on their own. Permissions removed from the catalogue are not deleted from
 ## Security log
 
 Sign-ins, failed sign-ins, and changes to users, roles, permissions, branch access,
-families and beneficiaries are written to
+families, beneficiaries, assessments, classifications and eligibility are written to
 `storage/logs/security-*.log`. Entries hold IDs, field names and, for sign-ins, the IP address; never names,
 emails or passwords. They are written after the change is committed. This stands in for the `audit_logs`
 table of Milestone 7 and is not tamper-proof.

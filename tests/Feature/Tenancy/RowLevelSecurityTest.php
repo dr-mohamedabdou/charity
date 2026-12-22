@@ -33,8 +33,10 @@ class RowLevelSecurityTest extends TenancyTestCase
             SQL);
 
         $this->assertSame([
-            'beneficiaries', 'beneficiary_contacts', 'branches', 'families', 'family_members',
-            'permissions', 'role_permissions', 'roles', 'tenant_settings', 'tenants',
+            'assessment_criteria', 'assessment_criterion_versions', 'assessment_values', 'assistance_types',
+            'beneficiaries', 'beneficiary_classification_assignments', 'beneficiary_classifications', 'beneficiary_contacts',
+            'branches', 'eligibility_history', 'families', 'family_members',
+            'permissions', 'role_permissions', 'roles', 'social_assessments', 'tenant_settings', 'tenants',
             'user_branch_access', 'user_roles', 'users',
         ], array_column($tables, 'relname'));
 

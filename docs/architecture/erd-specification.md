@@ -183,7 +183,11 @@ erDiagram
   BENEFICIARIES ||--o{ SOCIAL_ASSESSMENTS : assessed
   USERS ||--o{ SOCIAL_ASSESSMENTS : researches
   SOCIAL_ASSESSMENTS ||--o{ ASSESSMENT_VALUES : records
-  ASSESSMENT_CRITERIA ||--o{ ASSESSMENT_VALUES : evaluates
+  SOCIAL_ASSESSMENTS ||--o{ SOCIAL_ASSESSMENTS : corrects
+  SOCIAL_ASSESSMENTS ||--o{ ELIGIBILITY_HISTORY : supports
+  ASSESSMENT_CRITERIA ||--|{ ASSESSMENT_CRITERION_VERSIONS : has
+  ASSESSMENT_CRITERION_VERSIONS ||--o{ ASSESSMENT_VALUES : asked
+  ASSISTANCE_TYPES ||--o{ ELIGIBILITY_HISTORY : concerns
   TENANTS ||--o{ ASSESSMENT_CRITERIA : configures
   TENANTS ||--o{ BENEFICIARY_CLASSIFICATIONS : defines
   BENEFICIARY_CLASSIFICATIONS ||--o{ BENEFICIARY_CLASSIFICATION_ASSIGNMENTS : assigned
@@ -196,25 +200,48 @@ erDiagram
     uuid tenant_id FK
     uuid family_id FK
     uuid beneficiary_id FK
+    uuid branch_id FK
     uuid researcher_user_id FK
+    uuid corrects_assessment_id FK
     date assessment_date
+    string status
+    decimal total_score
   }
   ASSESSMENT_CRITERIA {
     uuid id PK
     uuid tenant_id FK
     string code
+    string applies_to
+    boolean is_active
+  }
+  ASSESSMENT_CRITERION_VERSIONS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid assessment_criterion_id FK
+    int version
+    string name
     string data_type
+    jsonb options
+    decimal weight
   }
   ASSESSMENT_VALUES {
     uuid id PK
     uuid tenant_id FK
     uuid social_assessment_id FK
     uuid assessment_criterion_id FK
-    string value
+    uuid criterion_version_id FK
+    string data_type
+    text value_text
+    decimal value_number
+    boolean value_boolean
+    string value_option
+    decimal points
   }
   BENEFICIARY_CLASSIFICATIONS {
     uuid id PK
     uuid tenant_id FK
+    string code
+    string category
     string name
   }
   BENEFICIARY_CLASSIFICATION_ASSIGNMENTS {
@@ -222,18 +249,35 @@ erDiagram
     uuid tenant_id FK
     uuid family_id FK
     uuid beneficiary_id FK
+    uuid branch_id FK
     uuid classification_id FK
+    string category
+    date effective_from
+    date effective_to
   }
   ELIGIBILITY_HISTORY {
     uuid id PK
     uuid tenant_id FK
     uuid family_id FK
     uuid beneficiary_id FK
-    boolean is_eligible
+    uuid branch_id FK
+    uuid assistance_type_id FK
+    string assistance_type_name
+    uuid social_assessment_id FK
+    int decision_number
+    string status
+    date effective_from
+    date expires_at
+  }
+  ASSISTANCE_TYPES {
+    uuid id PK
+    uuid tenant_id FK
+    string code
+    string applies_to
   }
 ```
 
-For assessments, classification assignments, and eligibility rows, exactly one of `family_id` or `beneficiary_id` must be populated. Enforce this with database `CHECK` constraints; the ERD shows both optional links to express the alternative subject.
+For assessments, classification assignments, and eligibility rows, exactly one of `family_id` or `beneficiary_id` must be populated. Enforce this with database `CHECK` constraints; the ERD shows both optional links to express the alternative subject. At most one classification assignment without `effective_to` is allowed per subject and category.
 
 ## 7. Assistance and approvals
 

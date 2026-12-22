@@ -21,14 +21,20 @@ class DevelopmentIdentitySeeder extends Seeder
             'families.view', 'families.create', 'families.update', 'families.archive', 'families.manage_members',
             'beneficiaries.view', 'beneficiaries.create', 'beneficiaries.update', 'beneficiaries.archive', 'beneficiaries.view_sensitive',
             'beneficiary_contacts.view', 'beneficiary_contacts.manage',
+            'social_assessments.view', 'social_assessments.create', 'social_assessments.update', 'social_assessments.complete',
+            'social_assessments.view_sensitive', 'classifications.view', 'classifications.assign', 'eligibility.view', 'eligibility.record',
             'assistance.view', 'assistance.approve', 'reports.view',
         ]],
         'researcher' => ['Researcher', [
             'families.view', 'families.create', 'families.update', 'families.manage_members',
             'beneficiaries.view', 'beneficiaries.create', 'beneficiaries.update', 'beneficiaries.view_sensitive',
             'beneficiary_contacts.view', 'beneficiary_contacts.manage',
+            'social_assessments.view', 'social_assessments.create', 'social_assessments.update', 'social_assessments.complete',
+            'social_assessments.view_sensitive', 'classifications.view', 'classifications.assign', 'eligibility.view',
         ]],
-        'assistance-officer' => ['Assistance Officer', ['families.view', 'beneficiaries.view', 'beneficiary_contacts.view', 'assistance.view']],
+        'assistance-officer' => ['Assistance Officer', [
+            'families.view', 'beneficiaries.view', 'beneficiary_contacts.view', 'classifications.view', 'eligibility.view', 'assistance.view',
+        ]],
         'accountant' => ['Accountant', ['finance.view', 'finance.manage', 'reports.view']],
         'read-only' => ['Read Only', ['branches.view', 'families.view', 'beneficiaries.view', 'assistance.view', 'reports.view']],
     ];

@@ -5,6 +5,10 @@ use App\Http\Controllers\Beneficiaries\BeneficiaryContactController;
 use App\Http\Controllers\Beneficiaries\BeneficiaryController;
 use App\Http\Controllers\Beneficiaries\FamilyController;
 use App\Http\Controllers\Beneficiaries\FamilyMembershipController;
+use App\Http\Controllers\SocialAssessment\ClassificationAssignmentController;
+use App\Http\Controllers\SocialAssessment\DefinitionController;
+use App\Http\Controllers\SocialAssessment\EligibilityController;
+use App\Http\Controllers\SocialAssessment\SocialAssessmentController;
 use Illuminate\Support\Facades\Route;
 
 // Every tenant-facing route needs 'tenant'. Protected ones also need 'auth' and
@@ -57,6 +61,40 @@ Route::middleware('tenant')->group(function () {
             Route::post('/', 'store');
             Route::patch('/{contact}', 'update');
             Route::delete('/{contact}', 'destroy');
+        });
+
+        Route::controller(SocialAssessmentController::class)->prefix('/social-assessments')->group(function () {
+            Route::get('/', 'index')->middleware('can:social_assessments.view');
+            Route::post('/', 'store');
+            Route::get('/{assessment}', 'show')->middleware('can:social_assessments.view,assessment');
+            Route::patch('/{assessment}', 'update');
+            Route::post('/{assessment}/complete', 'complete');
+            Route::post('/{assessment}/cancel', 'cancel');
+        });
+
+        // Definitions belong to the whole organization; the controller authorizes reading them.
+        Route::controller(DefinitionController::class)->group(function () {
+            Route::get('/assessment-criteria', 'criteria');
+            Route::post('/assessment-criteria', 'storeCriterion');
+            Route::patch('/assessment-criteria/{criterion}', 'updateCriterion');
+            Route::get('/assessment-criteria/{criterion}/versions', 'criterionVersions');
+            Route::get('/classifications', 'classifications');
+            Route::post('/classifications', 'storeClassification');
+            Route::patch('/classifications/{classification}', 'updateClassification');
+            Route::get('/assistance-types', 'assistanceTypes');
+            Route::post('/assistance-types', 'storeAssistanceType');
+            Route::patch('/assistance-types/{type}', 'updateAssistanceType');
+        });
+
+        Route::controller(ClassificationAssignmentController::class)->prefix('/classification-assignments')->group(function () {
+            Route::get('/', 'index')->middleware('can:classifications.view');
+            Route::post('/', 'store');
+            Route::post('/{assignment}/end', 'end');
+        });
+
+        Route::controller(EligibilityController::class)->prefix('/eligibility-decisions')->group(function () {
+            Route::get('/', 'index')->middleware('can:eligibility.view');
+            Route::post('/', 'store');
         });
     });
 });

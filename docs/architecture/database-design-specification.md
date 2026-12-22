@@ -117,19 +117,26 @@ See [families-and-beneficiaries.md](../families-and-beneficiaries.md) and [famil
 
 This module and assistance (section 7) must respect the branch rule in section 5; see the acceptance criteria in the implementation blueprint.
 
-- `social_assessments`: tenant/branch, either `family_id` or `beneficiary_id`, assessment date, researcher, status, opinion, notes, submission/approval timestamps.
-- `assessment_criteria`: tenant-configurable assessment criteria.
-- `assessment_values`: recorded criterion values per assessment.
-- `beneficiary_classifications`: tenant-defined classification bands.
-- `beneficiary_classification_assignments`: dated classification history for a family or individual.
-- `eligibility_history`: eligibility decisions, reasons, effective dates, reviewer.
+Implemented in Milestone 4 (design approved 2026-12-22). Rules and routes are in [social-assessments.md](../social-assessments.md). All tables have `id`, `tenant_id` and a creation timestamp.
 
-**XOR rule:** social assessments, classification assignments, and eligibility records must reference exactly one subject: family OR individual beneficiary. Enforce with `CHECK ((family_id IS NOT NULL)::int + (beneficiary_id IS NOT NULL)::int = 1)` or equivalent.
+- `assessment_criteria`: `code`, `applies_to` (`family`, `individual`, `both`), `is_active`. Unique `(tenant_id,code)`.
+- `assessment_criterion_versions`: `version`, `name`, `data_type` (`text`, `number`, `boolean`, `select`), `options` jsonb, `is_required`, `weight`, `points_if_yes`, `points_if_no`. Never updated. Unique `(tenant_id,assessment_criterion_id,version)`.
+- `social_assessments`: subject, `branch_id`, `researcher_user_id`, `assessment_date`, `status` (`draft`, `completed`, `cancelled`), `observations`, `results`, `notes`, `total_score`, `corrects_assessment_id`, `completed_at`, `completed_by_user_id`.
+- `assessment_values`: one row per criterion in an assessment, with the exact version, a column for each answer type, and the points earned. Unique `(tenant_id,social_assessment_id,assessment_criterion_id)`.
+- `beneficiary_classifications`: `code`, `category`, `name`, `description`, `is_active`. Unique `(tenant_id,code)`.
+- `beneficiary_classification_assignments`: subject, `branch_id`, classification, `category`, `classification_name` as it was, `reason`, `effective_from`, nullable `effective_to`, who assigned and ended it, `end_reason`.
+- `eligibility_history`: subject, `branch_id`, `assistance_type_id`, `assistance_type_name` as it was, `decision_number`, `status` (`eligible`, `ineligible`, `suspended`), `effective_from`, `expires_at`, `decided_on`, `rationale`, `social_assessment_id`, `decided_by_user_id`. Never updated.
+
+**XOR rule:** social assessments, classification assignments and eligibility records reference exactly one subject: `CHECK (num_nonnulls(family_id, beneficiary_id) = 1)`. A beneficiary may be a subject whether or not they belong to a family.
+
+**Branch:** a trigger copies `branch_id` from the subject, so it cannot be wrong. It records where the work was done. Access follows the subject's present branch.
+
+**Changes from the first design:** criteria have versions, so that completed assessments keep what was asked; completion replaces submission and approval; `status` replaces the ERD's `is_eligible`, to allow suspension; and eligibility is decided per type of support.
 
 ## 7. Assistance
 
 ### `assistance_types`
-Tenant-configurable assistance types, code, name, description, permitted subject type (`family`, `individual`, `both`), assessment requirement, active status.
+Tenant-configurable: `code`, `name`, `description`, `applies_to` (`family`, `individual`, `both`), `is_active`. Added in Milestone 4, because eligibility refers to it. The assessment requirement is left for Milestone 5.
 
 ### `assistance_requests`
 Tenant/branch, assistance type, exactly one family or beneficiary subject, requested amount/quantity, date, status, priority, notes, creator, timestamps. Validate subject type against assistance type.
