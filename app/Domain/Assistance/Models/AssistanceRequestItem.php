@@ -21,6 +21,6 @@ class AssistanceRequestItem extends Model
 
     protected function casts(): array
     {
-        return ['quantity' => 'decimal:2', 'estimated_value' => 'decimal:2'];
+        return ['quantity' => 'decimal:2', 'estimated_unit_value' => 'decimal:2'];
     }
 }

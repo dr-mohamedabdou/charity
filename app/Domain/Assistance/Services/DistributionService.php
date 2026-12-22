@@ -6,19 +6,25 @@ use App\Domain\Approvals\ApprovalStatus;
 use App\Domain\Assistance\Models\Allocation;
 use App\Domain\Assistance\Models\ApprovedItem;
 use App\Domain\Assistance\Models\AssistanceRequest;
+use App\Domain\Assistance\Models\AssistanceRequestItem;
 use App\Domain\Assistance\Models\Distribution;
 use App\Domain\Assistance\Models\DistributionItem;
 use App\Domain\Assistance\Quantity;
 use App\Domain\Assistance\RequestStatus;
 use App\Domain\Beneficiaries\Models\FamilyMember;
 use App\Domain\Identity\Models\User;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 
 /** Handovers that really took place. */
 class DistributionService extends RequestService
 {
-    public const METHODS = ['cash', 'bank_transfer', 'e_wallet', 'voucher', 'collection', 'home_delivery', 'other'];
+    /** By what is delivered. One delivery is of money or in kind, never both. */
+    public const METHODS = [
+        AssistanceRequestItem::MONEY => ['cash', 'bank_transfer', 'e_wallet', 'voucher', 'other'],
+        AssistanceRequestItem::IN_KIND => ['voucher', 'collection', 'home_delivery', 'other'],
+    ];
 
     public const ACKNOWLEDGEMENTS = ['signature', 'fingerprint', 'electronic', 'verbal', 'none'];
 
@@ -27,9 +33,10 @@ class DistributionService extends RequestService
     {
         return $this->transaction(function () use ($actor, $request, $attributes) {
             $request = $this->lockRequest($actor, 'assistance_distributions.record', $request, [RequestStatus::Approved]);
+            $this->ensureNotFinalApprover($actor, $request);
             $data = Validator::make($attributes, [
                 'distributed_on' => $this->pastDate(),
-                'delivery_method' => ['required', Rule::in(self::METHODS)],
+                'delivery_method' => ['required', Rule::in(array_merge(...array_values(self::METHODS)))],
                 'payment_reference' => ['nullable', 'string', 'max:100'],
                 'recipient_beneficiary_id' => ['nullable', 'required_without:recipient_name', 'prohibits:recipient_name', 'uuid'],
                 'recipient_name' => ['nullable', 'string', 'max:255'],
@@ -46,21 +53,27 @@ class DistributionService extends RequestService
             $items = $data['items'];
             unset($data['items']);
             $data['distributed_on'] ??= $this->today();
-            $this->ensure($data['distributed_on'] >= $this->approvedOn($request), 'distributed_on', 'The date must not be before the approval.');
             $this->ensure(! isset($data['recipient_beneficiary_id']) || $this->mayReceive($request, $data['recipient_beneficiary_id']),
                 'recipient_beneficiary_id', 'Choose the beneficiary or a current member of the family, or give the name of someone else.');
 
-            $allocations = Allocation::where('assistance_request_id', $request->id)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $allocations = Allocation::where('assistance_request_id', $request->id)->orderBy('id')->lockForUpdate()->with('approvedItem.item')->get()->keyBy('id');
+            $kinds = [];
 
             foreach ($items as $i => $item) {
                 $allocation = $allocations->get($item['allocation_id']);
                 $this->ensure($allocation !== null, "items.{$i}.allocation_id", 'Choose an allocation of this request.');
                 $this->ensure(Quantity::hundredths($item['quantity']) <= $allocation->open(), "items.{$i}.quantity",
                     'Only '.Quantity::format($allocation->open()).' of this allocation is left.');
+                $this->ensure($data['distributed_on'] >= $allocation->created_at->setTimezone($this->context->current()->timezone)->toDateString(),
+                    'distributed_on', 'The date must not be before the allocation.');
+                $kinds[] = $allocation->approvedItem->item->kind;
             }
 
+            $this->ensure(count(array_unique($kinds)) === 1, 'items', 'Record money and goods as separate deliveries.');
+            $this->ensure(in_array($data['delivery_method'], self::METHODS[$kinds[0]], true), 'delivery_method', 'This method does not suit what is delivered.');
+
             $distribution = new Distribution;
-            $distribution->forceFill([...$data, 'assistance_request_id' => $request->id, 'recorded_by_user_id' => $actor->id])->save();
+            $distribution->forceFill([...$data, 'kind' => $kinds[0], 'assistance_request_id' => $request->id, 'recorded_by_user_id' => $actor->id])->save();
 
             foreach ($items as $item) {
                 (new DistributionItem)->forceFill([
@@ -97,10 +110,15 @@ class DistributionService extends RequestService
         }, 'status', 'The request was changed by someone else. Reload and try again.');
     }
 
-    private function approvedOn(AssistanceRequest $request): string
+    /** Approving and handing over need two people. */
+    private function ensureNotFinalApprover(User $actor, AssistanceRequest $request): void
     {
-        return $request->approvals()->where('status', ApprovalStatus::Approved)->firstOrFail()->finished_at
-            ->setTimezone($this->context->current()->timezone)->toDateString();
+        $final = $request->approvals()->where('status', ApprovalStatus::Approved)->firstOrFail()
+            ->actions()->with('step')->get()->sortBy('step.step_order')->last();
+
+        if ($final->actor_user_id === $actor->id) {
+            throw new AuthorizationException('Whoever gave the final approval cannot record the delivery.');
+        }
     }
 
     /** The beneficiary, or anyone who is now in the same family. */

@@ -17,7 +17,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
     private const TABLES = [
         'approval_workflows', 'approval_workflow_versions', 'approval_workflow_steps', 'assistance_requests', 'assistance_request_revisions',
         'assistance_request_items', 'approval_requests', 'approval_actions', 'approval_action_items', 'assistance_approved_items',
-        'assistance_allocations', 'assistance_distributions', 'assistance_distribution_items',
+        'assistance_allocations', 'assistance_allocation_releases', 'assistance_distributions', 'assistance_distribution_items', 'assistance_request_closures',
     ];
 
     /** Rows of tenants A and B by table; "first" and "second" steps, and the people involved. */
@@ -89,7 +89,9 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
 
             $approved = $add('assistance_approved_items', ['assistance_request_id' => $request, 'revision_id' => $revision, 'approval_request_id' => $approval, 'request_item_id' => $item, 'requested_quantity' => 10, 'approved_quantity' => 8]);
             $allocation = $add('assistance_allocations', ['assistance_request_id' => $request, 'approved_item_id' => $approved, 'quantity' => 6, 'client_reference' => (string) Str::uuid(), 'allocated_by_user_id' => $people['first']]);
-            $delivery = $add('assistance_distributions', ['assistance_request_id' => $request, 'distributed_on' => '2026-06-15', 'delivery_method' => 'cash', 'recipient_beneficiary_id' => null, 'recipient_name' => 'n', 'recipient_relationship' => 'r', 'acknowledgement' => 'none', 'client_reference' => (string) Str::uuid(), 'recorded_by_user_id' => $people['first']]);
+            $delivery = $add('assistance_distributions', ['assistance_request_id' => $request, 'kind' => 'money', 'distributed_on' => '2026-06-15', 'delivery_method' => 'cash', 'recipient_beneficiary_id' => null, 'recipient_name' => 'n', 'recipient_relationship' => 'r', 'acknowledgement' => 'none', 'client_reference' => (string) Str::uuid(), 'recorded_by_user_id' => $people['first']]);
+            $add('assistance_allocation_releases', ['assistance_request_id' => $request, 'allocation_id' => $add('assistance_allocations', ['assistance_request_id' => $request, 'approved_item_id' => $approved, 'quantity' => 1, 'client_reference' => (string) Str::uuid(), 'allocated_by_user_id' => $people['first']], 'released_allocation'), 'quantity' => 1, 'reason' => 'r', 'released_by_user_id' => $people['first']]);
+            $add('assistance_request_closures', ['assistance_request_id' => $request, 'reason' => 'r', 'closed_by_user_id' => $people['first']]);
             $add('assistance_distribution_items', ['distribution_id' => $delivery, 'assistance_request_id' => $request, 'allocation_id' => $allocation, 'quantity' => 4]);
 
             return $rows;
@@ -157,7 +159,9 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             'approval_workflows' => ['assistance_type_id > assistance_types'],
             'approval_workflow_versions' => ['approval_workflow_id > approval_workflows', 'published_by_user_id > users'],
             'approval_workflow_steps' => ['workflow_version_id > approval_workflow_versions', 'role_id > roles'],
-            'assistance_requests' => ['branch_id > branches', 'family_id > families', 'beneficiary_id > beneficiaries', 'assistance_type_id > assistance_types', 'created_by_user_id > users', 'closed_by_user_id > users'],
+            'assistance_requests' => ['branch_id > branches', 'family_id > families', 'beneficiary_id > beneficiaries', 'assistance_type_id > assistance_types', 'created_by_user_id > users'],
+            'assistance_request_closures' => ['assistance_request_id > assistance_requests', 'closed_by_user_id > users'],
+            'assistance_allocation_releases' => ['allocation_id, assistance_request_id > assistance_allocations', 'released_by_user_id > users'],
             'assistance_request_revisions' => [
                 'assistance_request_id, assistance_type_id > assistance_requests', 'assistance_request_id, family_id > assistance_requests', 'assistance_request_id, beneficiary_id > assistance_requests',
                 'eligibility_decision_id, assistance_type_id, family_id > eligibility_history', 'eligibility_decision_id, assistance_type_id, beneficiary_id > eligibility_history', 'submitted_by_user_id > users',
@@ -176,7 +180,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
                 'revision_id, assistance_request_id > assistance_request_revisions', 'approval_request_id, revision_id > approval_requests',
                 'request_item_id, revision_id > assistance_request_items', 'request_item_id, requested_quantity > assistance_request_items',
             ],
-            'assistance_allocations' => ['approved_item_id, assistance_request_id > assistance_approved_items', 'branch_id > branches', 'allocated_by_user_id > users', 'released_by_user_id > users'],
+            'assistance_allocations' => ['approved_item_id, assistance_request_id > assistance_approved_items', 'branch_id > branches', 'allocated_by_user_id > users'],
             'assistance_distributions' => ['assistance_request_id > assistance_requests', 'branch_id > branches', 'recipient_beneficiary_id > beneficiaries', 'recorded_by_user_id > users', 'reversed_by_user_id > users'],
             'assistance_distribution_items' => ['distribution_id, assistance_request_id > assistance_distributions', 'allocation_id, assistance_request_id > assistance_allocations'],
         ] as $table => $keys) {
@@ -241,7 +245,6 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             ['assistance_requests', [...$request, 'family_id' => null]],
             ['assistance_requests', [...$request, 'priority' => 'x']],
             ['assistance_requests', [...$request, 'request_number' => 5]],
-            ['assistance_requests', [...$request, 'closed_at' => now()]],
             ['assistance_request_revisions', [...$review['assistance_request_revisions'], 'revision_number' => 0]],
             ['assistance_request_revisions', [...$review['assistance_request_revisions'], 'revision_number' => 2, 'beneficiary_id' => $this->person->id, 'eligibility_decision_id' => null]],
             ['assistance_request_revisions', [...$review['assistance_request_revisions'], 'revision_number' => 2, 'family_id' => null]],
@@ -249,9 +252,9 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             ['assistance_request_items', [...$item, 'kind' => 'x', 'description' => 'd']],
             ['assistance_request_items', [...$item, 'quantity' => 0]],
             ['assistance_request_items', [...$item, 'unit' => 'box']],
-            ['assistance_request_items', [...$item, 'estimated_value' => 1]],
+            ['assistance_request_items', [...$item, 'estimated_unit_value' => 1]],
             ['assistance_request_items', [...$item, ...$kind, 'description' => null]],
-            ['assistance_request_items', [...$item, ...$kind, 'estimated_value' => -1]],
+            ['assistance_request_items', [...$item, ...$kind, 'estimated_unit_value' => -1]],
             ['approval_actions', $this->action($review, ['actor_user_id' => $review['people']['submitter']])],
             ['approval_actions', $this->action($review, ['action' => 'x', 'comment' => 'c'])],
             ['approval_actions', $this->action($review, ['action' => 'return'])],
@@ -261,7 +264,11 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             ['assistance_approved_items', $this->approvedItem($decided, ['approved_quantity' => 11])],
             ['assistance_approved_items', $this->approvedItem($decided, ['approved_quantity' => -1])],
             ['assistance_allocations', [...$allocation, 'quantity' => 0]],
+            ['assistance_allocation_releases', [...$this->a['assistance_allocation_releases'], 'quantity' => 0]],
             ['assistance_distributions', [...$delivery, 'delivery_method' => 'x']],
+            ['assistance_distributions', [...$delivery, 'kind' => 'x']],
+            ['assistance_distributions', [...$delivery, 'delivery_method' => 'home_delivery']],
+            ['assistance_distributions', [...$delivery, 'kind' => 'in_kind']],
             ['assistance_distributions', [...$delivery, 'acknowledgement' => 'x']],
             ['assistance_distributions', [...$delivery, 'recipient_beneficiary_id' => $this->person->id]],
             ['assistance_distributions', [...$delivery, 'recipient_name' => null, 'recipient_relationship' => null]],
@@ -273,16 +280,12 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             ['assistance_requests', $this->a, ['status' => 'x']],
             ['assistance_requests', $draft, ['status' => 'in_review']],
             ['assistance_requests', $draft, ['request_number' => 0, 'status' => 'withdrawn']],
-            ['assistance_requests', $this->a, ['status' => 'closed']],
             ['assistance_request_revisions', $draft, ['submitted_at' => now()]],
             ['assistance_request_revisions', $draft, ['submitted_at' => now(), 'submitted_by_user_id' => $draft['people']['submitter'], 'reason' => null]],
             ['approval_requests', $review, ['status' => 'x', 'current_step_id' => null, 'finished_at' => now()]],
             ['approval_requests', $review, ['status' => 'approved', 'finished_at' => now()]],
             ['approval_requests', $review, ['status' => 'approved', 'current_step_id' => null]],
             ['approval_requests', $review, ['finished_at' => now()]],
-            ['assistance_allocations', $this->a, ['released_quantity' => 1]],
-            ['assistance_allocations', $this->a, ['release_reason' => 'x']],
-            ['assistance_allocations', $this->a, ['released_quantity' => -1, 'released_at' => now(), 'released_by_user_id' => $this->admin->id, 'release_reason' => 'x']],
             ['assistance_distributions', $this->a, ['reversed_at' => now()]],
         ] as [$table, $rows, $values]) {
             $this->assertSqlState(self::CHECK, $this->inTenantA(fn () => DB::table($table)->where('id', $rows[$table]['id'])->update($values)));
@@ -375,10 +378,24 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             ['assistance_approved_items', $this->approvedItem($review)],
             ['assistance_allocations', [...$this->a['assistance_allocations'], 'client_reference' => Str::uuid(), 'assistance_request_id' => $review['assistance_requests']['id']]],
             ['assistance_distributions', [...$this->a['assistance_distributions'], 'client_reference' => Str::uuid(), 'assistance_request_id' => $review['assistance_requests']['id']]],
+            ['assistance_allocation_releases', [...$this->a['assistance_allocation_releases'], 'assistance_request_id' => $review['assistance_requests']['id']]],
+            ['assistance_request_closures', [...$this->a['assistance_request_closures'], 'assistance_request_id' => $review['assistance_requests']['id']]],
+            // Whoever gave the final approval does not record the delivery.
+            ['assistance_distributions', [...$this->a['assistance_distributions'], 'client_reference' => Str::uuid(), 'recorded_by_user_id' => $this->a['people']['second']]],
             // Nothing is added to what is published, submitted or delivered.
             ['approval_workflow_steps', [...$draft['approval_workflow_steps'], 'step_order' => 3]],
             ['assistance_request_items', [...$review['assistance_request_items'], 'line_number' => 2]],
         ]);
+
+        // An earlier closing does not count for a new one.
+        $close = fn (bool $recorded) => $this->inTenantA(function () use ($recorded) {
+            if ($recorded) {
+                DB::table('assistance_request_closures')->insert([...$this->a['assistance_request_closures'], 'id' => Str::uuid()]);
+            }
+
+            return DB::table('assistance_requests')->where('id', $this->a['assistance_requests']['id'])->update(['status' => 'closed']);
+        });
+        $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, $close(false));
 
         // A delivery that already exists gets no more items, nor does a reversed one.
         $extra = $this->inTenantA(function () {
@@ -404,10 +421,10 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             'approval_requests' => 'current_step_id finished_at status updated_at',
             'approval_workflow_versions' => 'published_at published_by_user_id updated_at',
             'approval_workflows' => 'is_active name updated_at',
-            'assistance_allocations' => 'release_reason released_at released_by_user_id released_quantity updated_at',
+            'assistance_allocations' => 'updated_at',
             'assistance_distributions' => 'reversal_reason reversed_at reversed_by_user_id updated_at',
             'assistance_request_revisions' => 'eligibility_decision_id notes reason submitted_at submitted_by_user_id updated_at',
-            'assistance_requests' => 'close_reason closed_at closed_by_user_id priority request_number status updated_at',
+            'assistance_requests' => 'priority request_number status updated_at',
         ], $privileges('UPDATE'));
         $this->assertEqualsCanonicalizing(['approval_workflow_steps', 'assistance_request_items'], DB::table('information_schema.role_table_grants')
             ->where('grantee', DB::getConfig('username'))->where('privilege_type', 'DELETE')->whereIn('table_name', self::TABLES)->pluck('table_name')->all());
@@ -438,7 +455,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
 
     public function test_totals_are_kept_and_limited(): void
     {
-        // 10 requested, 8 approved, 6 allocated, 4 delivered.
+        // 10 requested, 8 approved, 6 allocated, 4 delivered; another 1 was allocated and released.
         $this->assertSame(['6.00', '4.00', '0.00'], $this->totals());
         $allocation = fn (float $quantity) => $this->insert('assistance_allocations', [...$this->a['assistance_allocations'], 'client_reference' => Str::uuid(), 'quantity' => $quantity]);
         $deliver = fn (float $quantity) => $this->inTenantA(function () use ($quantity) {
@@ -448,8 +465,8 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
 
             return $delivery['id'];
         });
-        $release = fn (float $quantity) => $this->inTenantA(fn () => DB::table('assistance_allocations')->where('id', $this->a['assistance_allocations']['id'])
-            ->update(['released_quantity' => $quantity, 'released_at' => now(), 'released_by_user_id' => $this->admin->id, 'release_reason' => 'r']));
+        $release = fn (float $quantity) => $this->inTenantA(fn () => DB::table('assistance_allocation_releases')->insert([...$this->a['assistance_allocation_releases'], 'id' => Str::uuid(),
+            'allocation_id' => $this->a['assistance_allocations']['id'], 'quantity' => $quantity]));
 
         $this->assertSqlState(self::CHECK, $allocation(2.01));
         $this->assertSqlState(self::CHECK, $deliver(2.01));
@@ -460,7 +477,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
         $release(1.5)();
         $this->assertSame(['4.50', '4.50', '1.50'], $this->totals());
         $this->assertSqlState(self::CHECK, $deliver(0.01));
-        $this->assertSqlState(self::CHECK, $release(1));
+        $this->assertSqlState(self::CHECK, $release(0.01));
         $this->assertSqlState(self::CHECK, $allocation(3.51));
 
         $this->inTenantA(fn () => DB::table('assistance_distributions')->where('id', $second)->update($this->reversal()))();
@@ -469,12 +486,31 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
         $this->assertSame('8.00', $this->totals()[0]);
     }
 
+    public function test_a_delivery_is_of_one_kind(): void
+    {
+        // The same delivery as in setUp, but recorded as goods.
+        $this->assertSqlState(self::CHECK, $this->inTenantA(function () {
+            $delivery = [...$this->a['assistance_distributions'], 'id' => (string) Str::uuid(), 'client_reference' => Str::uuid(), 'kind' => 'in_kind', 'delivery_method' => 'collection'];
+            DB::table('assistance_distributions')->insert($delivery);
+            DB::table('assistance_distribution_items')->insert([...$this->a['assistance_distribution_items'], 'id' => Str::uuid(), 'distribution_id' => $delivery['id'], 'quantity' => 1]);
+        }));
+    }
+
+    public function test_the_currency_is_fixed_once_money_was_requested(): void
+    {
+        $change = fn ($tenant) => $this->owner()->table('tenants')->where('id', $tenant->id)->update(['currency_code' => 'USD']);
+        $this->assertSqlState(self::CHECK, fn () => $change($this->tenantA));
+        // Anything else about the organization, and one without requests, can change.
+        $this->assertSame(1, $this->owner()->table('tenants')->where('id', $this->tenantA->id)->update(['name' => 'Renamed']));
+        $this->assertSame(1, $change($this->createTenant('charity-new')));
+    }
+
     public function test_the_functions_that_write_totals_are_safe(): void
     {
         $functions = DB::select("select proname, prosecdef, array_to_string(proconfig, ',') as settings, has_function_privilege(current_user, oid, 'execute') as callable
-            from pg_proc where proname in ('count_allocated_assistance', 'count_delivered_assistance', 'count_reversed_assistance', 'set_assistance_branch') order by proname");
+            from pg_proc where proname in ('count_allocated_assistance', 'count_delivered_assistance', 'count_released_assistance', 'count_reversed_assistance', 'set_assistance_branch') order by proname");
 
-        $this->assertSame([['count_allocated_assistance', true, false], ['count_delivered_assistance', true, false], ['count_reversed_assistance', true, false], ['set_assistance_branch', false, true]],
+        $this->assertSame([['count_allocated_assistance', true, false], ['count_delivered_assistance', true, false], ['count_released_assistance', true, false], ['count_reversed_assistance', true, false], ['set_assistance_branch', false, true]],
             array_map(fn ($f) => [$f->proname, $f->prosecdef, $f->callable], $functions));
         $this->assertSame(['search_path=public, pg_temp'], array_values(array_unique(array_column($functions, 'settings'))));
     }

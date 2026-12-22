@@ -35,7 +35,7 @@ class AssistanceRequestTest extends AssistanceTestCase
             'items.0.quantity' => [['kind' => 'money', 'quantity' => 0], ['kind' => 'money', 'quantity' => '1.001'], ['kind' => 'money'], ['kind' => 'money', 'quantity' => '1e3'], ['kind' => 'money', 'quantity' => 1_000_000_000]],
             'items.0.unit' => [['kind' => 'in_kind', 'description' => 'x', 'quantity' => 1], ['kind' => 'money', 'quantity' => 1, 'unit' => 'USD']],
             'items.0.description' => [['kind' => 'in_kind', 'unit' => 'x', 'quantity' => 1]],
-            'items.0.estimated_value' => [['kind' => 'money', 'quantity' => 1, 'estimated_value' => 1], ['kind' => 'in_kind', 'description' => 'x', 'unit' => 'x', 'quantity' => 1, 'estimated_value' => -1]],
+            'items.0.estimated_unit_value' => [['kind' => 'money', 'quantity' => 1, 'estimated_unit_value' => 1], ['kind' => 'in_kind', 'description' => 'x', 'unit' => 'x', 'quantity' => 1, 'estimated_unit_value' => -1]],
             'items.0.kind' => [['kind' => 'service', 'quantity' => 1]],
         ] as $field => $items) {
             foreach ($items as $item) {

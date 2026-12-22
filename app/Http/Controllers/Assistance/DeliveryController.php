@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Assistance;
 
 use App\Domain\Assistance\Models\Allocation;
+use App\Domain\Assistance\Models\AllocationRelease;
 use App\Domain\Assistance\Models\AssistanceRequest;
 use App\Domain\Assistance\Models\Distribution;
 use App\Domain\Assistance\Services\AllocationService;
@@ -18,7 +19,7 @@ class DeliveryController extends Controller
 {
     public function allocations(Request $request, AssistanceRequest $assistanceRequest): Collection
     {
-        return Allocation::where('assistance_request_id', $assistanceRequest->id)->with('request')->orderBy('created_at')->orderBy('id')->get()
+        return Allocation::where('assistance_request_id', $assistanceRequest->id)->with('request', 'releases')->orderBy('created_at')->orderBy('id')->get()
             ->each(fn (Allocation $allocation) => $this->present($request, $allocation));
     }
 
@@ -49,8 +50,12 @@ class DeliveryController extends Controller
 
     private function present(Request $request, Allocation $allocation): Allocation
     {
-        return Gate::forUser($request->user())->any(['assistance_requests.view_sensitive', 'assistance_allocations.manage'], [$allocation])
-            ? $allocation->makeVisible(Allocation::SENSITIVE)
-            : $allocation;
+        $allocation->loadMissing('releases');
+
+        if (Gate::forUser($request->user())->any(['assistance_requests.view_sensitive', 'assistance_allocations.manage'], [$allocation])) {
+            $allocation->makeVisible(Allocation::SENSITIVE)->releases->makeVisible(AllocationRelease::SENSITIVE);
+        }
+
+        return $allocation;
     }
 }

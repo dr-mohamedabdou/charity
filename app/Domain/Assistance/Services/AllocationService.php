@@ -3,8 +3,10 @@
 namespace App\Domain\Assistance\Services;
 
 use App\Domain\Assistance\Models\Allocation;
+use App\Domain\Assistance\Models\AllocationRelease;
 use App\Domain\Assistance\Models\ApprovedItem;
 use App\Domain\Assistance\Models\AssistanceRequest;
+use App\Domain\Assistance\Models\RequestClosure;
 use App\Domain\Assistance\Quantity;
 use App\Domain\Assistance\RequestStatus;
 use App\Domain\Identity\Models\User;
@@ -67,7 +69,8 @@ class AllocationService extends RequestService
                 }
             }
 
-            $this->setStatus($request, RequestStatus::Closed, ['closed_at' => now(), 'closed_by_user_id' => $actor->id, 'close_reason' => $reason]);
+            (new RequestClosure)->forceFill(['assistance_request_id' => $request->id, 'reason' => $reason, 'closed_by_user_id' => $actor->id])->save();
+            $this->setStatus($request, RequestStatus::Closed);
             $this->record('assistance_request.closed', $actor, $request);
 
             return $request;
@@ -76,9 +79,10 @@ class AllocationService extends RequestService
 
     private function giveBack(User $actor, AssistanceRequest $request, Allocation $allocation, string $reason): void
     {
-        $allocation->forceFill([
-            'released_quantity' => Quantity::format(Quantity::hundredths($allocation->released_quantity) + $allocation->open()),
-            'released_at' => now(), 'released_by_user_id' => $actor->id, 'release_reason' => $reason,
+        // PostgreSQL adds it to the allocation's total.
+        (new AllocationRelease)->forceFill([
+            'assistance_request_id' => $request->id, 'allocation_id' => $allocation->id,
+            'quantity' => Quantity::format($allocation->open()), 'reason' => $reason, 'released_by_user_id' => $actor->id,
         ])->save();
         $this->record('assistance_allocation.released', $actor, $request, ['entity_id' => $allocation->id, 'assistance_request_id' => $request->id]);
     }

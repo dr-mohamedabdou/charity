@@ -15,7 +15,8 @@ class DistributionTest extends AssistanceTestCase
         $request = $this->approved();
         [$cash, $more, $boxes] = [$this->allocate($request, 600), $this->allocate($request, '400.00'), $this->allocate($request, 10, 1)];
 
-        $first = $this->deliver($request, [$cash->id => 600, $boxes->id => '2.5']);
+        $first = $this->deliver($request, [$cash->id => 600]);
+        $this->deliver($request, [$boxes->id => '2.5']);
         $this->assertSame('2026-06-15', $first->distributed_on->toDateString());
         $this->assertSame('approved', $this->statusOf($request));
         $this->deliver($request, [$boxes->id => '7.5']);
@@ -107,7 +108,11 @@ class DistributionTest extends AssistanceTestCase
         // A mistake found later opens it again, to be put right; it can then be closed again.
         $this->reverse($delivery);
         $this->assertSame('approved', $this->statusOf($request));
-        $this->close($request);
+        $this->close($request, 'Second reason');
+        // Neither the first reason nor the first release is replaced.
+        $this->asTenant($this->tenantA, fn () => $this->assertSame([['Invented reason', 'Second reason'], [['750.00', 'Invented reason'], ['250.00', 'Second reason']]], [
+            $request->closures()->pluck('reason')->all(), $cash->releases()->get()->map(fn ($r) => [$r->quantity, $r->reason])->all(),
+        ]));
         $this->assertSame('1000.00', $this->fresh($cash)->released_quantity);
         $this->assertSame('closed', $this->statusOf($request));
     }
@@ -172,6 +177,46 @@ class DistributionTest extends AssistanceTestCase
         // Former members no longer count.
         $this->withDatabaseTenant($this->tenantA, fn () => DB::table('family_members')->where('id', $member->id)->update(['ended_at' => now()]));
         $this->assertInvalid('recipient_beneficiary_id', fn () => $deliver(['recipient_beneficiary_id' => $this->person->id]));
+    }
+
+    public function test_money_and_goods_are_delivered_separately_by_suitable_methods(): void
+    {
+        $request = $this->approved();
+        [$cash, $boxes] = [$this->allocate($request, 10), $this->allocate($request, 5, 1)];
+        $this->assertInvalid('items', fn () => $this->deliver($request, [$cash->id => 1, $boxes->id => 1]));
+        $this->assertInvalid('delivery_method', fn () => $this->deliver($request, [$boxes->id => 1], ['delivery_method' => 'cash']));
+        $this->assertInvalid('delivery_method', fn () => $this->deliver($request, [$cash->id => 1], ['delivery_method' => 'home_delivery']));
+
+        $this->assertSame(['money', 'in_kind'], [
+            $this->deliver($request, [$cash->id => 1], ['delivery_method' => 'cash'])->kind,
+            $this->deliver($request, [$boxes->id => 1], ['delivery_method' => 'home_delivery'])->kind,
+        ]);
+    }
+
+    public function test_a_delivery_is_not_dated_before_its_allocation(): void
+    {
+        $request = $this->approved();
+        $this->travelTo('2026-06-20 12:00:00');
+        $allocation = $this->allocate($request, 10);
+        $this->travelTo('2026-06-25 12:00:00');
+
+        $this->assertInvalid('distributed_on', fn () => $this->deliver($request, [$allocation->id => 1], ['distributed_on' => '2026-06-19']));
+        $this->deliver($request, [$allocation->id => 1], ['distributed_on' => '2026-06-20']);
+    }
+
+    public function test_the_final_approver_does_not_record_the_delivery(): void
+    {
+        $permissions = ['assistance_allocations.manage', 'assistance_distributions.record'];
+        $role = $this->asTenant($this->tenantA, fn () => $this->createRole('delivers', $permissions));
+        $this->asTenant($this->tenantA, fn () => $this->attachRole($this->director, $role));
+        $this->asTenant($this->tenantA, fn () => $this->attachRole($this->checker, $role));
+        $request = $this->approved();
+        $allocation = $this->allocate($request, 10);
+        $deliver = fn ($actor) => $this->act(DistributionService::class, 'deliver', $actor, $request, $this->delivery([$allocation->id => 1]));
+
+        $this->assertForbidden(fn () => $deliver($this->director));
+        // Someone who approved an earlier step may.
+        $deliver($this->checker);
     }
 
     public function test_the_same_submission_is_saved_once(): void

@@ -12,14 +12,11 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 /** A request for one type of support. What it asks for is in its revisions. */
 class AssistanceRequest extends SubjectRecord
 {
-    /** Shown only with assistance_requests.view_sensitive. */
-    public const SENSITIVE = ['close_reason'];
-
-    protected $hidden = ['tenant_id', 'family', 'beneficiary', ...self::SENSITIVE];
+    protected $hidden = ['tenant_id', 'family', 'beneficiary'];
 
     protected function casts(): array
     {
-        return ['status' => RequestStatus::class, 'closed_at' => 'datetime'];
+        return ['status' => RequestStatus::class];
     }
 
     public function assistanceType(): BelongsTo
@@ -40,6 +37,11 @@ class AssistanceRequest extends SubjectRecord
     public function approvals(): HasMany
     {
         return $this->hasMany(ApprovalRequest::class);
+    }
+
+    public function closures(): HasMany
+    {
+        return $this->hasMany(RequestClosure::class)->orderBy('created_at');
     }
 
     public function approvedItems(): HasMany

@@ -81,7 +81,7 @@ abstract class AssistanceTestCase extends SocialAssessmentTestCase
             'reason' => 'Invented reason',
             'items' => [
                 ['kind' => 'money', 'quantity' => 1000],
-                ['kind' => 'in_kind', 'description' => 'Food box', 'quantity' => 10, 'unit' => 'box', 'estimated_value' => 250.5],
+                ['kind' => 'in_kind', 'description' => 'Food box', 'quantity' => 10, 'unit' => 'box', 'estimated_unit_value' => 250.5],
             ],
             ...$attributes,
         ]);
@@ -135,7 +135,7 @@ abstract class AssistanceTestCase extends SocialAssessmentTestCase
     protected function delivery(array $quantities, array $attributes = []): array
     {
         return [
-            'delivery_method' => 'cash', 'acknowledgement' => 'signature', 'client_reference' => (string) Str::uuid(),
+            'delivery_method' => 'other', 'acknowledgement' => 'signature', 'client_reference' => (string) Str::uuid(),
             ...(isset($attributes['recipient_beneficiary_id']) ? [] : ['recipient_name' => 'Invented Neighbour', 'recipient_relationship' => 'neighbour']),
             'items' => array_map(fn ($id, $quantity) => ['allocation_id' => $id, 'quantity' => $quantity], array_keys($quantities), $quantities),
             ...$attributes,

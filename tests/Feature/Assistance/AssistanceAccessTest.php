@@ -94,10 +94,10 @@ class AssistanceAccessTest extends AssistanceTestCase
 
         $reader = $this->createUser($this->tenantA, 'reader@a.test', ['assistance_requests.view', 'assistance_requests.view_sensitive'], ['A1']);
         $this->send($reader, 'GET', $path)->assertJson([
-            'close_reason' => 'Secret end', 'delivery_progress' => 'partial',
+            'closures' => [['reason' => 'Secret end', 'closed_by_user_id' => $this->admin->id]], 'delivery_progress' => 'partial',
             'revisions' => [['reason' => 'Secret reason', 'notes' => 'Secret notes']], 'approvals' => [['actions' => [['comment' => 'Secret comment']]]],
         ]);
-        $this->send($reader, 'GET', "{$path}/allocations")->assertJsonPath('0.funding_note', 'Secret source');
+        $this->send($reader, 'GET', "{$path}/allocations")->assertJsonPath('0.funding_note', 'Secret source')->assertJsonPath('0.releases.0.reason', 'Secret end');
         $this->send($this->admin, 'GET', "{$path}/distributions")->assertJsonPath('0.recipient_name', 'Secret neighbour')->assertJsonPath('0.items.0.quantity', '1.00');
 
         // Nor does the log hold any of it, or any quantity.

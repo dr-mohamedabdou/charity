@@ -118,7 +118,7 @@ class AssistanceRequestService extends RequestService
 
         $this->writeRevision($this->newRevision($request, $previous->revision_number + 1), [
             ...$previous->only('reason', 'notes'),
-            'items' => $previous->items->map->only('kind', 'description', 'quantity', 'unit', 'estimated_value')->all(),
+            'items' => $previous->items->map->only('kind', 'description', 'quantity', 'unit', 'estimated_unit_value')->all(),
         ]);
     }
 
@@ -151,7 +151,7 @@ class AssistanceRequestService extends RequestService
                 'description' => $item['description'] ?? null,
                 'quantity' => $item['quantity'],
                 'unit' => $isMoney ? $this->context->current()->currency_code : $item['unit'],
-                'estimated_value' => $isMoney ? null : $item['estimated_value'] ?? null,
+                'estimated_unit_value' => $isMoney ? null : $item['estimated_unit_value'] ?? null,
             ])->save();
         }
     }
@@ -168,7 +168,7 @@ class AssistanceRequestService extends RequestService
             'items.*.quantity' => ['required', ...Quantity::rules()],
             // Money is always in the organization's currency.
             'items.*.unit' => ['nullable', 'required_if:items.*.kind,in_kind', 'prohibited_if:items.*.kind,money', 'string', 'max:30'],
-            'items.*.estimated_value' => ['nullable', 'prohibited_if:items.*.kind,money', ...Quantity::rules('0')],
+            'items.*.estimated_unit_value' => ['nullable', 'prohibited_if:items.*.kind,money', ...Quantity::rules('0')],
         ];
     }
 

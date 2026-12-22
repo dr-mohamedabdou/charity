@@ -11,6 +11,7 @@ use App\Domain\Assistance\Models\ApprovedItem;
 use App\Domain\Assistance\Models\AssistanceRequest;
 use App\Domain\Assistance\Models\AssistanceRequestItem;
 use App\Domain\Assistance\Models\AssistanceRequestRevision;
+use App\Domain\Assistance\Models\RequestClosure;
 use App\Domain\Assistance\RequestStatus;
 use App\Domain\Assistance\Services\AllocationService;
 use App\Domain\Assistance\Services\ApprovalService;
@@ -102,18 +103,21 @@ class AssistanceRequestController extends Controller
         $order = $request->revisions()->pluck('revision_number', 'id');
 
         return [
-            ...($sensitive ? $request->makeVisible(AssistanceRequest::SENSITIVE) : $request)->toArray(),
+            ...$request->toArray(),
             'revisions' => $request->revisions()->with('items')->get()->map(fn (AssistanceRequestRevision $revision) => [
                 ...$revision->only('id', 'revision_number', 'eligibility_decision_id', 'submitted_at', 'submitted_by_user_id'),
                 ...($sensitive ? $revision->only('reason', 'notes') : []),
                 'items' => $revision->items->map(fn (AssistanceRequestItem $item) => $item
-                    ->only('id', 'line_number', 'kind', 'description', 'quantity', 'unit', 'estimated_value'))->all(),
+                    ->only('id', 'line_number', 'kind', 'description', 'quantity', 'unit', 'estimated_unit_value'))->all(),
             ])->all(),
             'approvals' => $request->approvals()->with('currentStep', 'actions.step', 'actions.items')->get()
                 ->sortBy(fn (ApprovalRequest $approval) => $order[$approval->revision_id])->values()
                 ->map(fn (ApprovalRequest $approval) => $this->presentApproval($approval, $sensitive))->all(),
             'approved_items' => $approved->map(fn (ApprovedItem $item) => $item
                 ->only('id', 'request_item_id', 'requested_quantity', 'approved_quantity', 'allocated_quantity'))->all(),
+            'closures' => $request->closures()->get()->map(fn (RequestClosure $closure) => [
+                ...$closure->only('closed_by_user_id', 'created_at'), ...($sensitive ? $closure->only('reason') : []),
+            ])->all(),
             'delivery_progress' => $approved->isEmpty() ? null : $this->progress($request),
             'other_open_requests' => $this->otherOpenRequests($http, $request),
         ];
