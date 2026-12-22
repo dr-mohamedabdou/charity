@@ -19,6 +19,12 @@ The rules are in [social-assessments.md](../social-assessments.md). This records
 - Classification periods, like memberships, have no overlap constraint in PostgreSQL. The service checks dates.
 - A current individual classification or decision is not ended when the person joins a family.
 
+## Changes after review
+
+A second migration keeps the type of support's name with each eligibility decision, refuses self-corrections and
+numbers below 1, fixes where the branch function looks up tables, and adds indexes for the list filters. Decisions
+made before it get the type's name at the time of the migration.
+
 ## Limits
 
 - Classifications and eligibility decisions cannot be entered with a date before a later one of the same kind, which

@@ -41,7 +41,7 @@ class SocialAssessmentIsolationTest extends SocialAssessmentTestCase
                 'beneficiary_classifications' => [...$common, 'code' => 'k', 'category' => 'x', 'name' => 'n'],
                 'beneficiary_classification_assignments' => [...$about, 'classification_id' => $id['beneficiary_classifications'], 'category' => 'x', 'classification_name' => 'n', 'reason' => 'r', 'effective_from' => '2026-01-01', 'assigned_by_user_id' => $userId],
                 'assistance_types' => [...$common, 'code' => 't', 'name' => 'n'],
-                'eligibility_history' => [...$about, 'assistance_type_id' => $id['assistance_types'], 'decision_number' => 1, 'status' => 'eligible', 'effective_from' => '2026-01-01', 'decided_on' => '2026-01-01', 'rationale' => 'r', 'decided_by_user_id' => $userId, 'created_at' => now()],
+                'eligibility_history' => [...$about, 'assistance_type_id' => $id['assistance_types'], 'assistance_type_name' => 'n', 'decision_number' => 1, 'status' => 'eligible', 'effective_from' => '2026-01-01', 'decided_on' => '2026-01-01', 'rationale' => 'r', 'decided_by_user_id' => $userId, 'created_at' => now()],
             ];
 
             $this->withDatabaseTenant($tenant, function () use ($key, $id) {
@@ -221,6 +221,44 @@ class SocialAssessmentIsolationTest extends SocialAssessmentTestCase
         $this->assertSqlState(self::UNIQUE_VIOLATION, $this->insertInA('social_assessments', $correction));
     }
 
+    public function test_codes_versions_and_answers_are_unique(): void
+    {
+        foreach (['assessment_criteria', 'beneficiary_classifications', 'assistance_types', 'assessment_criterion_versions', 'assessment_values'] as $table) {
+            $this->assertSqlState(self::UNIQUE_VIOLATION, $this->insertInA($table, $this->rows['A'][$table]));
+        }
+    }
+
+    public function test_decisions_about_a_beneficiary_are_numbered_once(): void
+    {
+        $decision = [...$this->rows['A']['eligibility_history'], 'family_id' => null, 'beneficiary_id' => $this->person->id];
+
+        $this->insertInA('eligibility_history', $decision)();
+        $this->assertSqlState(self::UNIQUE_VIOLATION, $this->insertInA('eligibility_history', $decision));
+    }
+
+    public function test_records_cannot_be_closed_in_the_name_of_another_tenants_user(): void
+    {
+        $foreign = $this->rows['B']['social_assessments']['researcher_user_id'];
+
+        $this->assertSqlState(self::FOREIGN_KEY_VIOLATION, $this->inTenantA(fn () => DB::table('social_assessments')
+            ->update(['status' => 'completed', 'completed_at' => now(), 'completed_by_user_id' => $foreign])));
+        $this->assertSqlState(self::FOREIGN_KEY_VIOLATION, $this->inTenantA(fn () => DB::table('beneficiary_classification_assignments')
+            ->update(['effective_to' => '2026-02-01', 'ended_by_user_id' => $foreign])));
+    }
+
+    public function test_an_assessment_cannot_correct_itself(): void
+    {
+        $id = (string) Str::uuid();
+
+        $this->assertSqlState(self::CHECK_VIOLATION, $this->inTenantA(fn () => DB::table('social_assessments')
+            ->insert([...$this->rows['A']['social_assessments'], 'id' => $id, 'corrects_assessment_id' => $id])));
+    }
+
+    public function test_the_branch_function_looks_at_temporary_tables_last(): void
+    {
+        $this->assertSame('{"search_path=public, pg_temp"}', DB::scalar("select proconfig from pg_proc where proname = 'set_subject_branch'"));
+    }
+
     public function test_linked_assessments_must_concern_the_same_subject(): void
     {
         $assessment = $this->rows['A']['social_assessments']['id'];
@@ -253,7 +291,7 @@ class SocialAssessmentIsolationTest extends SocialAssessmentTestCase
         foreach ([
             ['social_assessments', ['status' => 'approved']], ['social_assessments', ['status' => 'completed']], ['social_assessments', ['completed_at' => now()]],
             ['social_assessments', ['total_score' => 50]], ['beneficiary_classification_assignments', ['effective_to' => '2025-12-31', 'ended_by_user_id' => $user]],
-            ['beneficiary_classification_assignments', ['effective_to' => '2026-02-01']], ['assessment_values', ['points' => 101]], ['assistance_types', ['applies_to' => 'x']],
+            ['beneficiary_classification_assignments', ['effective_to' => '2026-02-01']], ['assessment_values', ['points' => 101]], ['assistance_types', ['applies_to' => 'x']], ['assessment_criteria', ['applies_to' => 'x']],
         ] as [$table, $change]) {
             $this->assertSqlState(self::CHECK_VIOLATION, $this->inTenantA(fn () => DB::table($table)->update($change)));
         }
@@ -266,7 +304,11 @@ class SocialAssessmentIsolationTest extends SocialAssessmentTestCase
             $this->assertSqlState(self::CHECK_VIOLATION, $this->insertInA('assessment_criterion_versions', [...$version, ...$change]));
         }
 
-        foreach ([['status' => 'pending'], ['expires_at' => '2025-12-31']] as $change) {
+        foreach ([['version' => 0], ['version' => -1]] as $change) {
+            $this->assertSqlState(self::CHECK_VIOLATION, $this->insertInA('assessment_criterion_versions', [...$version, ...$change]));
+        }
+
+        foreach ([['decision_number' => 0], ['status' => 'pending'], ['expires_at' => '2025-12-31']] as $change) {
             $this->assertSqlState(self::CHECK_VIOLATION, $this->insertInA('eligibility_history', [...$this->rows['A']['eligibility_history'], 'decision_number' => 2, ...$change]));
         }
     }

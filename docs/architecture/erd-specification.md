@@ -262,6 +262,7 @@ erDiagram
     uuid beneficiary_id FK
     uuid branch_id FK
     uuid assistance_type_id FK
+    string assistance_type_name
     uuid social_assessment_id FK
     int decision_number
     string status

@@ -61,6 +61,7 @@ there is no current decision.
 - Only someone who is eligible on that date can be suspended.
 - A linked assessment must be completed and about the same subject.
 - A mistake is corrected by a new decision.
+- Each decision keeps the name the type of support had at the time.
 
 `assistance_types` holds only the list of types. Requests, approval and distribution belong to Milestone 5.
 
@@ -110,7 +111,7 @@ receives the new permissions.
 | An answer has the type of the criterion version it answers | Composite foreign key and check constraint |
 | One current classification per subject and category | Partial unique indexes |
 | An ended classification never changes | Restrictive policy |
-| Linked assessments concern the same subject | Composite foreign keys |
+| Linked assessments concern the same subject, and none corrects itself | Composite foreign keys and a check constraint |
 | One correction per assessment; numbered decisions cannot fork | Unique indexes |
 
 Checked by the application only, while the subject is locked: dates against today and against earlier records, status

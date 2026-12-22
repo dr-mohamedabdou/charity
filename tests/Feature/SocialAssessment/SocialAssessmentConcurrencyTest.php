@@ -40,8 +40,8 @@ class SocialAssessmentConcurrencyTest extends SocialAssessmentTestCase
 
         $first = $this->connect();
         pg_query_params($first, "insert into eligibility_history
-            (tenant_id, family_id, assistance_type_id, decision_number, status, effective_from, decided_on, rationale, decided_by_user_id, created_at)
-            values ($1, $2, $3, 2, 'ineligible', '2026-02-01', '2026-02-01', 'r', $4, now())", [$this->tenantA->id, $this->family->id, $type->id, $this->admin->id]);
+            (tenant_id, family_id, assistance_type_id, assistance_type_name, decision_number, status, effective_from, decided_on, rationale, decided_by_user_id, created_at)
+            values ($1, $2, $3, 'n', 2, 'ineligible', '2026-02-01', '2026-02-01', 'r', $4, now())", [$this->tenantA->id, $this->family->id, $type->id, $this->admin->id]);
 
         // Allowed after the first decision, but no longer after the second.
         $this->assertRefusedOnceCommitted($first, 'suspend', $this->family->id, $type->id);

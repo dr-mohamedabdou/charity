@@ -50,6 +50,7 @@ class EligibilityService extends SubjectRecordService
             $decision = new EligibilityDecision;
             $this->saveFor($subject, $decision, [
                 'assistance_type_id' => $type->id,
+                'assistance_type_name' => $type->name,
                 'decision_number' => ($previous->decision_number ?? 0) + 1,
                 'status' => $data['status'],
                 'effective_from' => $from,

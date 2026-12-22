@@ -125,7 +125,7 @@ Implemented in Milestone 4 (design approved 2026-12-22). Rules and routes are in
 - `assessment_values`: one row per criterion in an assessment, with the exact version, a column for each answer type, and the points earned. Unique `(tenant_id,social_assessment_id,assessment_criterion_id)`.
 - `beneficiary_classifications`: `code`, `category`, `name`, `description`, `is_active`. Unique `(tenant_id,code)`.
 - `beneficiary_classification_assignments`: subject, `branch_id`, classification, `category`, `classification_name` as it was, `reason`, `effective_from`, nullable `effective_to`, who assigned and ended it, `end_reason`.
-- `eligibility_history`: subject, `branch_id`, `assistance_type_id`, `decision_number`, `status` (`eligible`, `ineligible`, `suspended`), `effective_from`, `expires_at`, `decided_on`, `rationale`, `social_assessment_id`, `decided_by_user_id`. Never updated.
+- `eligibility_history`: subject, `branch_id`, `assistance_type_id`, `assistance_type_name` as it was, `decision_number`, `status` (`eligible`, `ineligible`, `suspended`), `effective_from`, `expires_at`, `decided_on`, `rationale`, `social_assessment_id`, `decided_by_user_id`. Never updated.
 
 **XOR rule:** social assessments, classification assignments and eligibility records reference exactly one subject: `CHECK (num_nonnulls(family_id, beneficiary_id) = 1)`. A beneficiary may be a subject whether or not they belong to a family.
 

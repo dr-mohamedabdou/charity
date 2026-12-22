@@ -94,6 +94,17 @@ class ClassificationAndEligibilityTest extends SocialAssessmentTestCase
         $list('&current=1')->assertJsonPath('total', 1)->assertJsonPath('data.0.decision_number', 4);
     }
 
+    public function test_renaming_a_type_of_support_leaves_earlier_decisions_as_they_were(): void
+    {
+        $food = $this->supportType('food');
+        $this->decide($food, 'eligible');
+        $this->inA(AssistanceTypeService::class, 'update', ['name' => 'Renamed'], $food);
+        $this->decide($food, 'ineligible');
+
+        $names = collect($this->send($this->admin, 'GET', '/eligibility-decisions')->json('data'))->pluck('assistance_type_name', 'decision_number');
+        $this->assertSame([1 => 'Support food', 2 => 'Renamed'], $names->sortKeys()->all());
+    }
+
     public function test_eligibility_dates_and_transitions_are_checked(): void
     {
         $food = $this->supportType('food');
