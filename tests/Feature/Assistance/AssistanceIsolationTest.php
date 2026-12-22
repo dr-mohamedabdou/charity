@@ -146,7 +146,10 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             $this->assertSame(1, preg_match('/^FOREIGN KEY \((.+)\) REFERENCES (\w+)\((.+)\) ON DELETE RESTRICT$/', $key->definition, $parts), $key->definition);
             [, $columns, $target] = $parts;
 
-            if ($columns !== 'tenant_id') {
+            if ($target === 'tenants' && $columns !== 'tenant_id') {
+                $this->assertSame(['tenant_id, currency', 'id, currency_code'], [$columns, $parts[3]]);
+                $references[] = "{$key->table}: currency";
+            } elseif ($columns !== 'tenant_id') {
                 $this->assertStringStartsWith('tenant_id, ', $columns);
                 $this->assertStringStartsWith('tenant_id, ', $parts[3]);
                 $references[] = "{$key->table}: ".substr($columns, 11)." > {$target}";
@@ -190,7 +193,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             array_push($expected, ...array_map(fn ($key) => "{$table}: {$key}", $keys));
         }
 
-        $this->assertEqualsCanonicalizing($expected, $references);
+        $this->assertEqualsCanonicalizing([...$expected, 'assistance_request_items: currency'], $references);
     }
 
     public function test_rows_of_different_requests_cannot_be_mixed(): void
@@ -254,6 +257,8 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             ['assistance_request_items', [...$item, 'line_number' => 0]],
             ['assistance_request_items', [...$item, 'kind' => 'x', 'description' => 'd']],
             ['assistance_request_items', [...$item, 'quantity' => 0]],
+            ['assistance_request_items', [...$item, 'quantity' => 'NaN']],
+            ['assistance_request_items', [...$item, ...$kind, 'estimated_unit_value' => 'NaN']],
             ['assistance_request_items', [...$item, 'unit' => 'box']],
             ['assistance_request_items', [...$item, 'estimated_unit_value' => 1]],
             ['assistance_request_items', [...$item, ...$kind, 'description' => null]],
@@ -263,6 +268,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             ['approval_actions', $this->action($review, ['action' => 'reject'])],
             ['approval_action_items', [...$decided['approval_action_items'], 'approval_action_id' => $decided['second_action']['id'], 'quantity' => 10]],
             ['approval_action_items', [...$decided['approval_action_items'], 'approval_action_id' => $decided['second_action']['id'], 'quantity' => -1]],
+            ['approval_action_items', [...$decided['approval_action_items'], 'approval_action_id' => $decided['second_action']['id'], 'previous_quantity' => 'NaN']],
             ['assistance_approved_items', $this->approvedItem($decided, ['approved_quantity' => 11])],
             ['assistance_approved_items', $this->approvedItem($decided, ['approved_quantity' => -1])],
             ['assistance_allocations', [...$allocation, 'quantity' => 0]],
@@ -504,6 +510,8 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
     {
         $change = fn ($tenant) => $this->owner()->table('tenants')->where('id', $tenant->id)->update(['currency_code' => 'USD']);
         $this->assertSqlState(self::CHECK, fn () => $change($this->tenantA));
+        $draft = $this->another('draft');
+        $this->assertSqlState(self::FOREIGN_KEY_VIOLATION, $this->insert('assistance_request_items', [...$draft['assistance_request_items'], 'line_number' => 2, 'unit' => 'USD']));
         // Anything else about the organization, and one without requests, can change.
         $this->assertSame(1, $this->owner()->table('tenants')->where('id', $this->tenantA->id)->update(['name' => 'Renamed']));
         $this->assertSame(1, $change($this->createTenant('charity-new')));

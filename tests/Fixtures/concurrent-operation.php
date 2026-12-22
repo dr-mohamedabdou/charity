@@ -4,7 +4,9 @@
 // Arguments: the operation, then the tenant, the actor and the two IDs or codes the operation needs. Prints "done" or "refused".
 
 use App\Domain\Approvals\ApprovalDecision;
+use App\Domain\Assistance\Models\Allocation;
 use App\Domain\Assistance\Models\AssistanceRequest;
+use App\Domain\Assistance\Models\Distribution;
 use App\Domain\Assistance\Services\AllocationService;
 use App\Domain\Assistance\Services\ApprovalService;
 use App\Domain\Assistance\Services\AssistanceRequestService;
@@ -52,6 +54,9 @@ try {
             'draft' => $service(AssistanceRequestService::class)->create($actor, ['family_id' => $firstId, 'assistance_type_id' => $secondId]),
             'approve' => $service(ApprovalService::class)->decide($actor, $request(), ApprovalDecision::Approve, ['step_id' => $secondId]),
             'allocate' => $service(AllocationService::class)->allocate($actor, $request(), ['approved_item_id' => $secondId, 'quantity' => 600, 'client_reference' => (string) Str::uuid()]),
+            'release' => $service(AllocationService::class)->release($actor, Allocation::findOrFail($secondId), ['reason' => 'x']),
+            'close' => $service(AllocationService::class)->close($actor, $request(), ['reason' => 'x']),
+            'reverse' => $service(DistributionService::class)->reverse($actor, Distribution::findOrFail($secondId), ['reason' => 'x']),
             'deliver' => $service(DistributionService::class)->deliver($actor, $request(), [
                 'delivery_method' => 'cash', 'acknowledgement' => 'signature', 'recipient_name' => 'x', 'recipient_relationship' => 'x',
                 'client_reference' => (string) Str::uuid(), 'items' => [['allocation_id' => $secondId, 'quantity' => 600]],

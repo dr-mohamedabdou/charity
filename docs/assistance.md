@@ -114,7 +114,7 @@ Run the commands where the owner role's credentials are configured, not on a pro
 php artisan migrate --database=pgsql_owner --force
 ```
 
-This runs the six migrations `2026_12_26_000001` to `2026_12_26_000006`. Existing types of support start with
+This runs the six migrations `2026_12_26_000001` to `2026_12_26_000006`, and any later ones. Existing types of support start with
 `requires_eligibility` on. The fifth refuses to run if there are already assistance requests, so run all six together. Do not roll them back once there is real data: that deletes every request,
 approval and delivery.
 
@@ -161,7 +161,7 @@ WHERE relkind = 'r' AND (relname LIKE 'approval\_%' OR relname LIKE 'assistance\
 | Delivered ≤ allocated ≤ approved ≤ requested | Totals kept by triggers, with check constraints |
 | A delivery is of one kind, by a suitable method, and not recorded by the final approver | Trigger, check constraint, restrictive policy |
 | Releases and closings are recorded, and never change | Restrictive policies; no `UPDATE` privilege |
-| The currency is fixed once money was requested | Trigger |
+| Money is in the organization's currency, which is fixed once money was requested | Composite foreign key, trigger |
 | A delivery's items are saved with it, and reversal happens once | Restrictive policies |
 
 The four functions that keep totals run as the owner role, because the runtime role may not write totals. Their
