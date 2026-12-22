@@ -425,6 +425,7 @@ erDiagram
     date distributed_on
     uuid recipient_beneficiary_id FK
     timestamp reversed_at
+    string reversal_kind
   }
   ASSISTANCE_DISTRIBUTION_ITEMS {
     uuid id PK
@@ -491,6 +492,9 @@ erDiagram
   FINANCIAL_ACCOUNTS ||--o{ FINANCIAL_ACCOUNT_EVENTS : records
   TENANTS ||--o{ FINANCIAL_CLOSINGS : closes
   USERS ||--o{ FINANCIAL_CLOSINGS : decides
+  TENANTS ||--o| FINANCIAL_SETUPS : starts
+  FINANCIAL_CATEGORIES ||--o{ FINANCIAL_SETUPS : assistance_and_refunds
+  ASSISTANCE_DISTRIBUTIONS |o--o{ FINANCIAL_TRANSACTIONS : paid_by
   FINANCIAL_ACCOUNTS |o--o{ FINANCIAL_TRANSACTIONS : source
   FINANCIAL_ACCOUNTS |o--o{ FINANCIAL_TRANSACTIONS : destination
   FINANCIAL_CATEGORIES |o--o{ FINANCIAL_TRANSACTIONS : categorizes
@@ -519,6 +523,14 @@ erDiagram
     uuid financial_account_id FK
     string event
     string reason
+  }
+  FINANCIAL_SETUPS {
+    uuid id PK
+    uuid tenant_id FK
+    date starts_on
+    uuid assistance_category_id FK
+    uuid refund_category_id FK
+    uuid set_up_by_user_id FK
   }
   FINANCIAL_CLOSINGS {
     uuid id PK
@@ -550,6 +562,7 @@ erDiagram
     string method
     string counterparty_name
     uuid reverses_transaction_id FK
+    uuid assistance_distribution_id FK
     string reversal_kind
     string reversal_reason
     uuid client_reference
@@ -559,7 +572,7 @@ erDiagram
   }
 ```
 
-A transfer has both accounts in one row. A reversal has the same type and amount as its original and the opposite accounts; at most one that is not cancelled exists for each transaction. Balances are the sum of posted transactions and are not stored. This is not a general ledger.
+A transfer has both accounts in one row. A reversal has the same type and amount as its original and the opposite accounts; at most one that is not cancelled exists for each transaction. A delivery of money has one payment, and its reversal one more transaction. Balances are the sum of posted transactions and are not stored. This is not a general ledger.
 
 ## 10. Documents and audit
 

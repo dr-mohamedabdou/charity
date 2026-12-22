@@ -20,6 +20,8 @@ trait PresentsTransactions
 
         return [
             ...$transaction->attributesToArray(),
+            // All that finance sees of the assistance.
+            'assistance_request_number' => $transaction->distribution?->request->request_number,
             'is_reversed' => $reversal?->status === TransactionStatus::Posted,
             'reversal' => $reversal?->only('id', 'status', 'transaction_number'),
         ];

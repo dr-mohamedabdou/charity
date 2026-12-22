@@ -30,7 +30,7 @@ class FinancialTransactionController extends Controller
             'account_id' => ['sometimes', 'uuid'], 'from' => ['sometimes', 'date_format:Y-m-d'], 'to' => ['sometimes', 'date_format:Y-m-d'],
         ]);
 
-        return FinancialTransaction::with('reversal')->touching($this->reachable($request))
+        return FinancialTransaction::with('reversal', 'distribution.request')->touching($this->reachable($request))
             ->where(array_intersect_key($filters, ['status' => 1, 'type' => 1]))
             ->when($filters['account_id'] ?? null, fn (Builder $query, string $id) => $query->touching(FinancialAccount::whereKey($id)))
             ->when($filters['from'] ?? null, fn (Builder $query, string $date) => $query->where('transaction_date', '>=', $date))

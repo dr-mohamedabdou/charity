@@ -432,7 +432,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             'approval_workflow_versions' => 'published_at published_by_user_id updated_at',
             'approval_workflows' => 'is_active name updated_at',
             'assistance_allocations' => 'updated_at',
-            'assistance_distributions' => 'reversal_reason reversed_at reversed_by_user_id updated_at',
+            'assistance_distributions' => 'reversal_kind reversal_reason reversed_at reversed_by_user_id updated_at',
             'assistance_request_revisions' => 'eligibility_decision_id notes reason submitted_at submitted_by_user_id updated_at',
             'assistance_requests' => 'priority request_number status updated_at',
         ], $privileges('UPDATE'));

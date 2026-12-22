@@ -12,7 +12,11 @@ use App\Domain\Assistance\Models\DistributionItem;
 use App\Domain\Assistance\Quantity;
 use App\Domain\Assistance\RequestStatus;
 use App\Domain\Beneficiaries\Models\FamilyMember;
+use App\Domain\Finance\Services\AssistancePaymentService;
 use App\Domain\Identity\Models\User;
+use App\Domain\Identity\Services\AccessControl;
+use App\Domain\Identity\Services\SecurityLog;
+use App\Domain\Tenancy\TenantContext;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
@@ -22,13 +26,18 @@ class DistributionService extends RequestService
 {
     /** By what is delivered. One delivery is of money or in kind, never both. */
     public const METHODS = [
-        AssistanceRequestItem::MONEY => ['cash', 'bank_transfer', 'e_wallet', 'voucher', 'other'],
+        AssistanceRequestItem::MONEY => ['cash', 'bank_transfer', 'e_wallet', 'cheque', 'voucher', 'other'],
         AssistanceRequestItem::IN_KIND => ['voucher', 'collection', 'home_delivery', 'other'],
     ];
 
     public const ACKNOWLEDGEMENTS = ['signature', 'fingerprint', 'electronic', 'verbal', 'none'];
 
-    /** Completes the request when everything approved has been delivered. */
+    public function __construct(AccessControl $access, TenantContext $context, SecurityLog $log, private readonly AssistancePaymentService $payments)
+    {
+        parent::__construct($access, $context, $log);
+    }
+
+    /** Completes the request when everything approved has been delivered. Once finance is set up, money is paid from an account at the same time. */
     public function deliver(User $actor, AssistanceRequest $request, array $attributes): Distribution
     {
         return $this->transaction(function () use ($actor, $request, $attributes) {
@@ -43,6 +52,7 @@ class DistributionService extends RequestService
                 'recipient_relationship' => ['nullable', 'required_with:recipient_name', 'prohibits:recipient_beneficiary_id', 'string', 'max:100'],
                 'acknowledgement' => ['required', Rule::in(self::ACKNOWLEDGEMENTS)],
                 'notes' => ['nullable', 'string', 'max:5000'],
+                'account_id' => ['nullable', 'uuid'],
                 'client_reference' => ['required', 'uuid'],
                 'items' => ['required', 'array', 'list', 'max:50'],
                 'items.*.allocation_id' => ['required', 'uuid', 'distinct:ignore_case'],
@@ -51,7 +61,8 @@ class DistributionService extends RequestService
             $this->ensureNotRefused($request);
 
             $items = $data['items'];
-            unset($data['items']);
+            $accountId = $data['account_id'] ?? null;
+            unset($data['items'], $data['account_id']);
             $data['distributed_on'] ??= $this->today();
             $this->ensure(! isset($data['recipient_beneficiary_id']) || $this->mayReceive($request, $data['recipient_beneficiary_id']),
                 'recipient_beneficiary_id', 'Choose the beneficiary or a current member of the family, or give the name of someone else.');
@@ -72,6 +83,16 @@ class DistributionService extends RequestService
             $this->ensure(count(array_unique($kinds)) === 1, 'items', 'Record money and goods as separate deliveries.');
             $this->ensure(in_array($data['delivery_method'], self::METHODS[$kinds[0]], true), 'delivery_method', 'This method does not suit what is delivered.');
 
+            $setup = $kinds[0] === AssistanceRequestItem::MONEY ? $this->payments->setup() : null;
+            $isPaid = $setup !== null && AssistancePaymentService::isPaidAtHandover($kinds[0], $data['delivery_method']);
+            $this->ensure($isPaid || $accountId === null, 'account_id', 'Nothing is paid from an account for this delivery.');
+            $this->ensure(! $isPaid || $accountId !== null, 'account_id', 'Choose the account that pays.');
+            $account = $isPaid ? $this->payments->payer($actor, $accountId, $data['delivery_method']) : null;
+
+            if ($setup !== null) {
+                $this->payments->ensureOpen($data['distributed_on']);
+            }
+
             $distribution = new Distribution;
             $distribution->forceFill([...$data, 'kind' => $kinds[0], 'assistance_request_id' => $request->id, 'recorded_by_user_id' => $actor->id])->save();
 
@@ -82,13 +103,18 @@ class DistributionService extends RequestService
                 ])->save();
             }
 
+            if ($account !== null) {
+                // PostgreSQL has filled in the branch.
+                $this->payments->pay($actor, $setup, $distribution->refresh(), $account);
+            }
+
             if ($this->isFullyDelivered($request)) {
                 $this->setStatus($request, RequestStatus::Completed);
             }
 
             $this->log('recorded', $actor, $request, $distribution);
 
-            return $distribution->refresh()->load('items');
+            return $distribution->refresh()->load('items', 'payment');
         }, 'client_reference', 'This delivery has already been saved.');
     }
 
@@ -102,7 +128,25 @@ class DistributionService extends RequestService
             $distribution = Distribution::whereKey($distribution->id)->whereNull('reversed_at')->lockForUpdate()->first();
             $this->ensure($distribution !== null, 'reversed_at', 'This delivery has already been reversed.');
 
-            $distribution->forceFill(['reversed_at' => now(), 'reversed_by_user_id' => $actor->id, 'reversal_reason' => $reason])->save();
+            $setup = $distribution->kind === AssistanceRequestItem::MONEY ? $this->payments->setup() : null;
+            $input = ['kind' => null];
+            $accounts = [];
+
+            if ($setup !== null) {
+                if ($distribution->recorded_by_user_id === $actor->id) {
+                    throw new AuthorizationException('Someone else must reverse a delivery of money.');
+                }
+
+                $input = $this->payments->reversalInput($setup, $distribution, $attributes);
+                $accounts = $this->payments->accountsToUndo($actor, $distribution, $input);
+            }
+
+            $distribution->forceFill(['reversed_at' => now(), 'reversed_by_user_id' => $actor->id, 'reversal_reason' => $reason, 'reversal_kind' => $input['kind']])->save();
+
+            foreach ($accounts as $account) {
+                $this->payments->undo($actor, $setup, $distribution, $account, $input);
+            }
+
             $this->setStatus($request, RequestStatus::Approved);
             $this->log('reversed', $actor, $request, $distribution);
 

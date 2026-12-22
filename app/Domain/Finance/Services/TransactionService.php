@@ -107,11 +107,7 @@ class TransactionService extends FinanceService
             }
 
             foreach ($drafts as $draft) {
-                $draft->forceFill([
-                    'status' => TransactionStatus::Posted, 'transaction_number' => $this->nextNumber($draft),
-                    'posted_by_user_id' => $actor->id, 'posted_at' => now(),
-                ])->save();
-                $this->log('financial_transaction.posted', $actor, $draft->id);
+                $this->markPosted($actor, $draft);
             }
 
             // Checks both now, not when the request ends.
@@ -234,7 +230,7 @@ class TransactionService extends FinanceService
     }
 
     /** @param  list<FinancialTransaction>  $drafts */
-    private function ensureBooksAreOpen(array $drafts): void
+    protected function ensureBooksAreOpen(array $drafts): void
     {
         // Shared with other postings; a closing waits for it. Taken before the number, always in this order.
         DB::select('select pg_advisory_xact_lock_shared(hashtextextended(?, 0))', [$this->closingLock()]);
@@ -246,7 +242,7 @@ class TransactionService extends FinanceService
         }
     }
 
-    private function ensureCanTake(FinancialAccount $account, FinancialTransaction $transaction, ?FinancialTransaction $reversal): void
+    protected function ensureCanTake(FinancialAccount $account, FinancialTransaction $transaction, ?FinancialTransaction $reversal): void
     {
         $this->ensure($account->is_active, 'account', 'This account is not active.');
         $date = $transaction->transaction_date->toDateString();
@@ -264,6 +260,15 @@ class TransactionService extends FinanceService
 
         $change = $transaction->changeOf($account) + ($reversal?->changeOf($account) ?? 0);
         $this->ensure($change >= 0 || $account->allows_overdraft || $account->balance() + $change >= 0, 'amount', 'The account does not hold enough money.');
+    }
+
+    protected function markPosted(User $actor, FinancialTransaction $draft): void
+    {
+        $draft->forceFill([
+            'status' => TransactionStatus::Posted, 'transaction_number' => $this->nextNumber($draft),
+            'posted_by_user_id' => $actor->id, 'posted_at' => now(),
+        ])->save();
+        $this->log('financial_transaction.posted', $actor, $draft->id);
     }
 
     /** The lock is held until the end of the request, so numbers neither repeat nor skip. */

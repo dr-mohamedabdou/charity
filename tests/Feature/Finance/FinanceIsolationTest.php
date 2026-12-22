@@ -76,7 +76,7 @@ class FinanceIsolationTest extends FinanceTestCase
             'financial_closings' => ['closed_by_user_id > users'],
             'financial_setups' => ['assistance_category_id, assistance_direction > financial_categories', 'refund_category_id, refund_direction > financial_categories', 'set_up_by_user_id > users'],
             'financial_transactions' => ['source_account_id, currency > financial_accounts', 'destination_account_id, currency > financial_accounts', 'category_id, type > financial_categories',
-                'reverses_transaction_id, type, amount, currency > financial_transactions', 'branch_id > branches', 'recorded_by_user_id > users', 'posted_by_user_id > users', 'cancelled_by_user_id > users'],
+                'reverses_transaction_id, type, amount, currency > financial_transactions', 'assistance_distribution_id > assistance_distributions', 'branch_id > branches', 'recorded_by_user_id > users', 'posted_by_user_id > users', 'cancelled_by_user_id > users'],
         ] as $table => $keys) {
             array_push($expected, ...array_map(fn ($key) => "{$table}: , {$key}", $keys));
         }
@@ -371,8 +371,9 @@ class FinanceIsolationTest extends FinanceTestCase
     {
         $functions = DB::select("select proname, prosecdef, array_to_string(proconfig, ',') as settings from pg_proc
             where proname in ('prepare_financial_transaction', 'check_financial_posting', 'check_financial_account_end', 'check_financial_closing', 'check_books_are_open',
-                'require_read_committed', 'check_financial_setup', 'keep_books_closed_before_start', 'keep_setup_categories') order by proname");
-        $this->assertCount(9, $functions);
+                'require_read_committed', 'check_financial_setup', 'keep_books_closed_before_start', 'keep_setup_categories',
+                'check_money_delivery', 'match_reversed_delivery', 'check_assistance_payment', 'user_may', 'check_assistance_payer') order by proname");
+        $this->assertCount(14, $functions);
         $this->assertSame('{security_invoker=true}', DB::table('pg_class')->where('relname', 'financial_movements')->value('reloptions'));
         foreach ($functions as $function) {
             $this->assertSame([false, 'search_path=public, pg_temp'], [$function->prosecdef, $function->settings], $function->proname);

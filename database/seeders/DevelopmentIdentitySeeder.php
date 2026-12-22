@@ -24,7 +24,8 @@ class DevelopmentIdentitySeeder extends Seeder
             'social_assessments.view', 'social_assessments.create', 'social_assessments.update', 'social_assessments.complete',
             'social_assessments.view_sensitive', 'classifications.view', 'classifications.assign', 'eligibility.view', 'eligibility.record',
             'assistance_requests.view', 'assistance_requests.view_sensitive', 'assistance_requests.create', 'assistance_requests.submit',
-            'assistance_requests.approve', 'assistance_allocations.manage', 'assistance_distributions.view', 'assistance_distributions.reverse', 'reports.view',
+            'assistance_requests.approve', 'assistance_allocations.manage', 'assistance_distributions.view', 'assistance_distributions.reverse',
+            'financial_accounts.view', 'financial_transactions.reverse', 'reports.view',
         ]],
         'researcher' => ['Researcher', [
             'families.view', 'families.create', 'families.update', 'families.manage_members',
@@ -37,6 +38,7 @@ class DevelopmentIdentitySeeder extends Seeder
         'assistance-officer' => ['Assistance Officer', [
             'families.view', 'beneficiaries.view', 'beneficiary_contacts.view', 'classifications.view', 'eligibility.view',
             'assistance_requests.view', 'assistance_allocations.manage', 'assistance_distributions.view', 'assistance_distributions.record',
+            'financial_accounts.view', 'financial_transactions.record_expense',
         ]],
         'accountant' => ['Accountant', [
             'financial_accounts.view', 'financial_accounts.view_balances', 'financial_accounts.manage', 'financial_accounts.oversee',

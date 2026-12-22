@@ -35,7 +35,7 @@ class DeliveryController extends Controller
 
     public function distributions(AssistanceRequest $assistanceRequest): Collection
     {
-        return Distribution::where('assistance_request_id', $assistanceRequest->id)->with('items')->orderBy('created_at')->orderBy('id')->get();
+        return Distribution::where('assistance_request_id', $assistanceRequest->id)->with('items', 'payment')->orderBy('created_at')->orderBy('id')->get();
     }
 
     public function deliver(Request $request, AssistanceRequest $assistanceRequest, DistributionService $service): JsonResponse

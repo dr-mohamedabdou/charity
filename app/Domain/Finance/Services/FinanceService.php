@@ -4,12 +4,14 @@ namespace App\Domain\Finance\Services;
 
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialClosing;
+use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Identity\Models\User;
 use App\Domain\Identity\Services\AccessControl;
 use App\Domain\Identity\Services\SecurityLog;
 use App\Domain\SocialAssessment\Services\ChecksInput;
 use App\Domain\Tenancy\TenantContext;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
 
@@ -64,6 +66,15 @@ abstract class FinanceService
     protected function closingLock(): string
     {
         return "financial_closing:{$this->context->id()}";
+    }
+
+    /** The original's date, or the first open day if that is closed by now. */
+    protected function correctionDate(FinancialTransaction $original): string
+    {
+        $date = $original->transaction_date->toDateString();
+        $closed = FinancialClosing::closedThrough();
+
+        return $closed !== null && $date <= $closed ? Date::parse($closed)->addDay()->toDateString() : $date;
     }
 
     protected function today(): string

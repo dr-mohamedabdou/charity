@@ -199,6 +199,9 @@ One row per transaction: type (`income`, `expense`, `transfer`, `opening_balance
 ### `financial_closings`
 The last closed day, reason, person and time. Every closing or reopening adds a row, numbered per tenant, and the latest counts. Nothing is posted on or before the last closed day.
 
+### `financial_setups`
+One row per organization that uses finance: the start, the categories for assistance and for returned money, person and time. From the start, every delivery of money except vouchers has exactly one payment, linked by `assistance_distribution_id` and checked at the end of the transaction. Earlier deliveries have none.
+
 These are operational account movements, **not double-entry journal lines**. Posted transactions are immutable; corrections use reversals. There are no separate tables for lines or expenses. Uploaded evidence will be managed through `documents`.
 
 ## 11. Documents and audit

@@ -62,7 +62,7 @@ requests waiting there stay until someone gets the role, or are withdrawn and ma
 ## Allocation and delivery
 
 - An item can be allocated in parts, and an allocation delivered in parts. The planned date belongs to the allocation.
-- A delivery is of money or in kind, never both. Money: `cash`, `bank_transfer`, `e_wallet`, `voucher`, `other`.
+- A delivery is of money or in kind, never both. Money: `cash`, `bank_transfer`, `e_wallet`, `cheque`, `voucher`, `other`.
   In kind: `voucher`, `collection`, `home_delivery`, `other`.
 - Whoever gave the final approval cannot record the delivery. Someone who decided an earlier step can.
 - A delivery is recorded only once it has happened: not in the future, and not before the day it was allocated. It names a
@@ -74,8 +74,7 @@ requests waiting there stay until someone gets the role, or are withdrawn and ma
 - Allocations and deliveries carry a `client_reference`, a UUID chosen by the client, so that a repeated submission is
   refused instead of saved twice.
 
-This is not accounting: there are no balances, and a funding note is only a note. See
-[Preparing for finance](#preparing-for-finance).
+A funding note is only a note. Once the organization has set finance up, more applies: see [Finance](#finance).
 
 ## Branches
 
@@ -204,17 +203,16 @@ Work locks the family or beneficiary first, then the request, then its round or 
 eligibility decision and work on a request therefore wait for each other. `AssistanceConcurrencyTest` proves this with
 separate PHP processes.
 
-## Preparing for finance
+## Finance
 
-Accounts exist since part 6A of Milestone 6 ([finance.md](finance.md)); payments come with part 6C. Money deliveries recorded before then have no account behind them. Milestone 6
-will set a cut-off date, and treat earlier deliveries as part of the opening balances instead of posting them again.
+Nothing changes until an organization is [set up](finance.md#setup). From then on:
 
 | Stage | For finance |
 |---|---|
-| Approval | Permission only; nothing to post |
-| Allocation | Can reserve funds; nothing leaves |
-| Delivery of `kind` `money` | The only thing that posts a payment |
-| Reversal | Posts the opposite |
+| Approval | Permission only; nothing is paid |
+| Allocation | Nothing is reserved or paid |
+| Delivery of `kind` `money` | [Pays at the same moment](finance.md#payments-of-assistance), from the `account_id` given; except vouchers |
+| Reversal of one | Someone else, with a `kind`; the money goes back at the same moment |
+| Goods | As before |
 
-How recording mistakes, returned money and closed periods are treated is decided in the
-[Milestone 6 notes](implementation/milestone-6-notes.md).
+`payment_status` says whether a delivery was paid. Deliveries of money cannot be dated in closed books, and so not before the start.

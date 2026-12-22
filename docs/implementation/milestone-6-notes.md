@@ -3,7 +3,7 @@
 The rules are in [finance.md](../finance.md). This records the decisions behind them, approved 2026-12-22.
 
 Built in separate parts: 6.0 stricter assistance amounts, 6A accounts and posting, 6B income, expenses, transfers and
-reversals, 6C closing of books, then payments of assistance, reports and setup, 6D documents.
+reversals, 6C.0 closing of books, 6C.1 setup and payments of assistance, 6C.2 reports, 6D documents.
 
 | Question | Decision |
 |---|---|
@@ -35,7 +35,8 @@ are not started until closing is built and tested, because they depend on it:
 Closing also changes what 6B built: nothing can be posted with a date in closed books, and a correction of a transaction in
 closed books is dated on the first open day instead of the original's date.
 
-**Status:** closing is built and tested as the first step of 6C, on its own. The rest of 6C has not been started.
+**Status:** closing (6C.0) was built on its own and accepted. Setup and payments of assistance (6C.1) followed. Reports (6C.2)
+have not been started.
 
 ## Choices made while building
 
@@ -55,4 +56,10 @@ closed books is dated on the first open day instead of the original's date.
   let one forgotten draft in one branch hold up the whole organization.
 - Today cannot be closed. Otherwise a correction would have no open day.
 - One permission covers closing and opening again, as approved.
+- For payments of assistance, PostgreSQL also checks the rights of the person named, because one person posts them alone.
+- Setup names the two categories used for assistance. A list of suggested categories was left out.
+- Setup accepts a mistake posted before the start if it was also corrected before the start. Refusing it would leave the
+  organization without any possible start, because what is posted cannot be removed.
+- The reason for reversing a delivery stays with the delivery. Finance only sees that it was reversed.
+- `voucher` pays nothing, so it could be chosen to avoid a payment. The delivery then shows `no_payment`.
 - What an account manager typed as an account number is shortened in the account's history as well.

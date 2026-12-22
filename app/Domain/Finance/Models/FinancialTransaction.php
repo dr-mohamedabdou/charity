@@ -2,6 +2,7 @@
 
 namespace App\Domain\Finance\Models;
 
+use App\Domain\Assistance\Models\Distribution;
 use App\Domain\Assistance\Quantity;
 use App\Domain\Finance\PaymentMethod;
 use App\Domain\Finance\ReversalKind;
@@ -12,6 +13,7 @@ use App\Domain\Tenancy\Models\BelongsToTenant;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
 /** Money entering, leaving or moving between accounts. PostgreSQL refuses changes once it is posted. */
@@ -25,7 +27,7 @@ class FinancialTransaction extends Model
     protected $guarded = ['*'];
 
     /** The last two can be personal; see FinancialTransactionController. */
-    protected $hidden = ['tenant_id', 'counterparty_name', 'reversal_reason'];
+    protected $hidden = ['tenant_id', 'assistance_distribution_id', 'counterparty_name', 'reversal_reason'];
 
     protected function casts(): array
     {
@@ -39,6 +41,12 @@ class FinancialTransaction extends Model
     public function reversal(): HasOne
     {
         return $this->hasOne(self::class, 'reverses_transaction_id')->where('status', '<>', TransactionStatus::Cancelled);
+    }
+
+    /** The delivery of assistance that this pays, or whose money came back. */
+    public function distribution(): BelongsTo
+    {
+        return $this->belongsTo(Distribution::class, 'assistance_distribution_id');
     }
 
     /** @return list<string> */

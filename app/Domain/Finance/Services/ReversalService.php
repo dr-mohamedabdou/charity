@@ -3,13 +3,11 @@
 namespace App\Domain\Finance\Services;
 
 use App\Domain\Finance\Models\FinancialAccount;
-use App\Domain\Finance\Models\FinancialClosing;
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\ReversalKind;
 use App\Domain\Finance\TransactionStatus;
 use App\Domain\Finance\TransactionType;
 use App\Domain\Identity\Models\User;
-use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
@@ -31,6 +29,7 @@ class ReversalService extends FinanceService
             $original->refresh();
             $this->ensure($original->status === TransactionStatus::Posted, 'status', 'Only a posted transaction can be reversed. Cancel a draft instead.');
             $this->ensure($original->reverses_transaction_id === null, 'status', 'A reversal cannot be reversed. Record the transaction again instead.');
+            $this->ensure($original->assistance_distribution_id === null, 'status', 'This belongs to a delivery of assistance. Reverse the delivery instead.');
             $canBeRefunded = in_array($original->type, [TransactionType::Income, TransactionType::Expense], true);
             $isRefund = $canBeRefunded && ($attributes['kind'] ?? null) === ReversalKind::Refund->value;
             $data = Validator::make($attributes, [
@@ -73,14 +72,5 @@ class ReversalService extends FinanceService
 
             return $reversal->refresh();
         }, 'client_reference', self::ALREADY_SAVED);
-    }
-
-    /** The original's date, or the first open day if that is closed by now. */
-    private function correctionDate(FinancialTransaction $original): string
-    {
-        $date = $original->transaction_date->toDateString();
-        $closed = FinancialClosing::closedThrough();
-
-        return $closed !== null && $date <= $closed ? Date::parse($closed)->addDay()->toDateString() : $date;
     }
 }
