@@ -210,7 +210,7 @@ class BeneficiaryRequestsTest extends BeneficiariesTestCase
         $nobody = $this->createUser($this->tenantA, 'nobody@a.test', ['reports.view'], [], ['organization_wide_access' => true]);
         $routes = [
             ['GET', '/families'], ['POST', '/families', $new], ['GET', "/families/{$family->id}"], ['PATCH', "/families/{$family->id}", ['name' => 'X']],
-            ['POST', "/families/{$family->id}/archive"], ['POST', "/families/{$family->id}/restore"],
+            ['POST', "/families/{$family->id}/move", ['branch_id' => $this->branches['A2']]], ['POST', "/families/{$family->id}/archive"], ['POST', "/families/{$family->id}/restore"],
             ['GET', '/beneficiaries'], ['POST', '/beneficiaries', $new], ['POST', '/beneficiaries/lookup', ['national_id' => '1']],
             ['GET', "/beneficiaries/{$person->id}"], ['PATCH', "/beneficiaries/{$person->id}", ['city' => 'X']],
             ['POST', "/beneficiaries/{$person->id}/archive"], ['POST', "/beneficiaries/{$person->id}/restore"],
@@ -280,6 +280,11 @@ class BeneficiaryRequestsTest extends BeneficiariesTestCase
         $this->send($this->worker, 'GET', "/families/{$first->id}/members")->assertJsonCount(1);
         $this->send($this->worker, 'GET', "/families/{$first->id}/membership-history")->assertJsonCount(2);
         $this->send($this->worker, 'GET', "/beneficiaries/{$person->id}/membership-history")->assertJsonCount(2);
+
+        $this->send($this->worker, 'PATCH', "/families/{$second->id}", ['branch_id' => $this->branches['A1']])->assertOk();
+        $this->send($this->worker, 'POST', "/families/{$second->id}/move", ['branch_id' => $this->branches['A2']])->assertForbidden();
+        $this->send($this->admin, 'POST', "/families/{$second->id}/move", ['branch_id' => $this->branches['A2']])->assertOk()->assertJson(['branch_id' => $this->branches['A2']]);
+        $this->send($this->admin, 'POST', "/families/{$second->id}/move", ['branch_id' => $this->branches['A1']])->assertOk();
 
         $this->send($this->worker, 'POST', "/beneficiaries/{$person->id}/end-membership")->assertOk();
         $this->send($this->worker, 'GET', "/beneficiaries/{$person->id}")->assertJson(['active_membership' => null]);

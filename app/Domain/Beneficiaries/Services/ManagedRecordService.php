@@ -35,6 +35,9 @@ abstract class ManagedRecordService
     /** The name used in the log, such as "family". */
     abstract protected function entity(): string;
 
+    /** Why the branch of a record with an active membership cannot simply be edited. */
+    abstract protected function branchChangeRefusal(): string;
+
     /** Validation rules by field, without "required" or "sometimes". */
     abstract protected function rules(?ManagedRecord $record): array;
 
@@ -91,8 +94,8 @@ abstract class ManagedRecordService
 
             if (isset($changes['branch_id']) && $changes['branch_id'] !== $record->branch_id) {
                 Gate::forUser($actor)->authorize("{$this->module()}.update", $this->branch($changes['branch_id']));
-                // A family and its active members always share a branch.
-                $this->ensureNoActiveMembership($record, 'branch_id', 'End the active family membership before changing the branch.');
+                // A family and its active members always share a branch; PostgreSQL enforces it.
+                $this->ensureNoActiveMembership($record, 'branch_id', $this->branchChangeRefusal());
             }
 
             $before = $record->only('branch_id', 'status');
@@ -158,12 +161,12 @@ abstract class ManagedRecordService
     }
 
     /** Waits for other changes to this record, then reads it again. */
-    private function lock(ManagedRecord $record): ManagedRecord
+    protected function lock(ManagedRecord $record): ManagedRecord
     {
         return $record->newQuery()->whereKey($record->getKey())->lockForUpdate()->firstOrFail();
     }
 
-    private function branch(string $id): Branch
+    protected function branch(string $id): Branch
     {
         // The same answer whether the branch is missing or belongs to another tenant.
         return Branch::find($id) ?? throw new AuthorizationException;
@@ -174,21 +177,21 @@ abstract class ManagedRecordService
         $this->ensure($record->memberships()->whereNull('ended_at')->doesntExist(), $field, $message);
     }
 
-    private function ensure(bool $condition, string $field, string $message): void
+    protected function ensure(bool $condition, string $field, string $message): void
     {
         if (! $condition) {
             throw ValidationException::withMessages([$field => $message]);
         }
     }
 
-    private function record(string $event, User $actor, ManagedRecord $record, array $details = []): void
+    protected function record(string $event, User $actor, ManagedRecord $record, array $details = []): void
     {
         $this->log->changed("{$this->entity()}.{$event}", [
             'actor_id' => $actor->id, 'entity_type' => $this->entity(), 'entity_id' => $record->id, ...$details,
         ]);
     }
 
-    private function transaction(Closure $callback): ManagedRecord
+    protected function transaction(Closure $callback): ManagedRecord
     {
         try {
             return DB::transaction($callback);

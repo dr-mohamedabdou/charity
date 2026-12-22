@@ -39,6 +39,11 @@ class FamilyController extends Controller
         return $this->families->update($request->user(), $family, $request->all());
     }
 
+    public function move(Request $request, Family $family): Family
+    {
+        return $this->families->moveToBranch($request->user(), $family, $request->all());
+    }
+
     public function archive(Request $request, Family $family): Family
     {
         return $this->families->archive($request->user(), $family);

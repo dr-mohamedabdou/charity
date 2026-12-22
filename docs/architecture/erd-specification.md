@@ -155,6 +155,8 @@ erDiagram
     uuid tenant_id FK
     uuid family_id FK
     uuid beneficiary_id FK
+    uuid branch_id FK
+    uuid active_branch_id FK
     string relationship
     boolean is_head
     date started_at
@@ -170,7 +172,7 @@ erDiagram
   }
 ```
 
-Families have many membership records; beneficiaries may have historical memberships. A beneficiary has at most one membership with no `ended_at`, and a family at most one such membership with `is_head`; partial unique indexes enforce both. Memberships are never deleted; see the membership rule in the database design specification.
+Families have many membership records; beneficiaries may have historical memberships. A beneficiary has at most one membership with no `ended_at`, and a family at most one such membership with `is_head`; partial unique indexes enforce both. A family and its active members share one branch, enforced by composite foreign keys on `active_branch_id`, which is null once a membership ends. Memberships are never deleted; see the membership rule in the database design specification.
 
 ## 6. Social assessment and eligibility
 

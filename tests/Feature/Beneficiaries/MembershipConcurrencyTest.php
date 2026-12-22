@@ -20,8 +20,8 @@ class MembershipConcurrencyTest extends BeneficiariesTestCase
 
         $insert = fn ($connection, string $familyId) => pg_send_query_params(
             $connection,
-            'insert into family_members (tenant_id, family_id, beneficiary_id, started_at) values ($1, $2, $3, current_date)',
-            [$this->tenantA->id, $familyId, $person->id],
+            'insert into family_members (tenant_id, family_id, beneficiary_id, branch_id, started_at) values ($1, $2, $3, $4, current_date)',
+            [$this->tenantA->id, $familyId, $person->id, $this->branches['A1']],
         );
 
         [[$one, $first], [$two, $second]] = $connections;
@@ -95,10 +95,30 @@ class MembershipConcurrencyTest extends BeneficiariesTestCase
         $this->assertSame([], $this->activeFamilies());
     }
 
-    private function startProcess(string $operation, string $familyId, string $beneficiaryId): Process
+    public function test_a_family_cannot_move_without_someone_who_is_joining_at_the_same_time(): void
+    {
+        $family = $this->family('F1');
+        $this->assign($family, $this->beneficiary('P1'));
+        $joining = $this->beneficiary('P2');
+
+        $connection = $this->connect();
+        pg_query_params($connection, 'insert into family_members (tenant_id, family_id, beneficiary_id, branch_id, started_at) values ($1, $2, $3, $4, current_date)',
+            [$this->tenantA->id, $family->id, $joining->id, $this->branches['A1']]);
+        $process = $this->startProcess('move', $family->id, $this->branches['A2']);
+        $this->waitUntilBlocked(1);
+        pg_query($connection, 'commit');
+        pg_close($connection);
+
+        $this->assertSame('refused', $this->outcome($process));
+        $this->withDatabaseTenant($this->tenantA, fn () => $this->assertSame(
+            [$this->branches['A1']], DB::table('beneficiaries')->distinct()->pluck('branch_id')->all(),
+        ));
+    }
+
+    private function startProcess(string $operation, string $familyId, string $targetId): Process
     {
         $process = new Process(
-            [PHP_BINARY, base_path('tests/Fixtures/membership-process.php'), $operation, $this->tenantA->id, $this->admin->id, $familyId, $beneficiaryId],
+            [PHP_BINARY, base_path('tests/Fixtures/membership-process.php'), $operation, $this->tenantA->id, $this->admin->id, $familyId, $targetId],
             base_path(),
             ['APP_ENV' => 'testing', 'DB_CONNECTION' => 'pgsql', 'DB_DATABASE' => DB::getDatabaseName(), 'DB_URL' => ''],
             timeout: 20,

@@ -82,6 +82,8 @@ Each domain owns its models, services, policies, and business rules.
 
 Do not start Milestone 2 until Milestone 1 passes its acceptance tests.
 
+**Acceptance criterion for Milestones 4 and 5** (approved 2026-12-22): `ACTIVE_FAMILY_MEMBERS_AND_FAMILY_MUST_SHARE_THE_SAME_BRANCH = TRUE`. Social-assessment, eligibility and assistance work must not weaken this rule or add a way around it, and the tests that prove it must keep passing. See section 5 of the database design specification.
+
 ## 6. Migration order
 
 **Phase 1:** `tenants`, `branches`, `tenant_settings`, `plans`, `subscriptions`  

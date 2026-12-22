@@ -6,6 +6,7 @@ use App\Domain\Beneficiaries\Models\Beneficiary;
 use App\Domain\Beneficiaries\Models\Family;
 use App\Domain\Beneficiaries\Models\FamilyMember;
 use Illuminate\Support\Facades\DB;
+use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 /** Row-level security and constraints, using plain queries as the runtime role. */
@@ -126,7 +127,7 @@ class BeneficiaryIsolationTest extends BeneficiariesTestCase
     public function test_postgresql_allows_one_active_membership_and_any_number_of_ended_ones(): void
     {
         $second = $this->family('F2')->id;
-        $row = ['tenant_id' => $this->tenantA->id, 'family_id' => $second, 'beneficiary_id' => $this->ids['personA'], 'started_at' => '2024-01-01'];
+        $row = ['tenant_id' => $this->tenantA->id, 'family_id' => $second, 'beneficiary_id' => $this->ids['personA'], 'branch_id' => $this->ids['branchA'], 'started_at' => '2024-01-01'];
 
         $this->assertSqlState(self::UNIQUE_VIOLATION, fn () => $this->withDatabaseTenant($this->tenantA, fn () => DB::table('family_members')->insert($row)));
 
@@ -137,13 +138,53 @@ class BeneficiaryIsolationTest extends BeneficiariesTestCase
         });
     }
 
+    public function test_postgresql_keeps_a_family_and_its_active_members_in_one_branch(): void
+    {
+        $here = $this->branches['A1'];
+        $there = $this->branches['A2'];
+        $row = ['tenant_id' => $this->tenantA->id, 'started_at' => '2024-01-01'];
+        $personThere = $this->beneficiary('P2', 'A2')->id;
+        $personHere = $this->beneficiary('P3')->id;
+        $inTenant = fn (callable $callback) => fn () => $this->withDatabaseTenant($this->tenantA, $callback);
+
+        // Whichever branch the membership claims, one side does not match.
+        foreach ([[$personThere, $here], [$personThere, $there], [$personHere, $there]] as [$person, $branch]) {
+            $this->assertSqlState(self::FOREIGN_KEY_VIOLATION, $inTenant(fn () => DB::table('family_members')
+                ->insert([...$row, 'family_id' => $this->ids['familyA'], 'beneficiary_id' => $person, 'branch_id' => $branch])));
+        }
+
+        // Neither side can leave alone, not even by postponing the check.
+        foreach (['families', 'beneficiaries', 'family_members'] as $table) {
+            $move = fn () => DB::table($table)->where('branch_id', $here)->update(['branch_id' => $there]);
+            $this->assertSqlState(self::FOREIGN_KEY_VIOLATION, $inTenant($move));
+
+            try {
+                $inTenant(function () use ($move) {
+                    DB::statement('SET CONSTRAINTS ALL DEFERRED');
+                    $this->assertGreaterThan(0, $move());
+                })();
+                $this->fail("Moving only {$table} was committed.");
+            } catch (PDOException $e) {
+                // Raised by the commit itself, so it is not a QueryException.
+                $this->assertSame(self::FOREIGN_KEY_VIOLATION, $e->getCode());
+            }
+        }
+
+        // Once ended, a membership holds no one back and keeps its branch.
+        $inTenant(function () use ($there, $here) {
+            DB::table('family_members')->update(['ended_at' => '2024-06-01']);
+            DB::table('families')->update(['branch_id' => $there]);
+            $this->assertSame($here, DB::table('family_members')->value('branch_id'));
+        })();
+    }
+
     public function test_postgresql_allows_one_active_head(): void
     {
         $second = $this->beneficiary('P2')->id;
         $this->withDatabaseTenant($this->tenantA, fn () => DB::table('family_members')->update(['is_head' => true]));
 
         $this->assertSqlState(self::UNIQUE_VIOLATION, fn () => $this->withDatabaseTenant($this->tenantA, fn () => DB::table('family_members')->insert([
-            'tenant_id' => $this->tenantA->id, 'family_id' => $this->ids['familyA'], 'beneficiary_id' => $second, 'started_at' => '2024-01-01', 'is_head' => true,
+            'tenant_id' => $this->tenantA->id, 'family_id' => $this->ids['familyA'], 'beneficiary_id' => $second, 'branch_id' => $this->ids['branchA'], 'started_at' => '2024-01-01', 'is_head' => true,
         ])));
     }
 
@@ -190,7 +231,8 @@ class BeneficiaryIsolationTest extends BeneficiariesTestCase
 
     private function membership(string $tenantId, string $family, string $person): array
     {
-        return ['tenant_id' => $tenantId, 'family_id' => $this->ids[$family], 'beneficiary_id' => $this->ids[$person], 'started_at' => '2024-01-01'];
+        return ['tenant_id' => $tenantId, 'family_id' => $this->ids[$family], 'beneficiary_id' => $this->ids[$person], 'started_at' => '2024-01-01',
+            'branch_id' => $this->branches[$tenantId === $this->tenantA->id ? 'A1' : 'B1']];
     }
 
     private function contact(string $tenantId, string $person): array

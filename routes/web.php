@@ -22,6 +22,7 @@ Route::middleware('tenant')->group(function () {
             Route::post('/', 'store');
             Route::get('/{family}', 'show')->middleware('can:families.view,family');
             Route::patch('/{family}', 'update');
+            Route::post('/{family}/move', 'move');
             Route::post('/{family}/archive', 'archive');
             Route::post('/{family}/restore', 'restore');
         });

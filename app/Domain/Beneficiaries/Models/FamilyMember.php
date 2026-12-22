@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
  * One period in which a beneficiary belonged to a family; active while ended_at is null.
+ * Its branch is the family's while active, and stays as it was after that.
  * Change it only through FamilyMembershipService. PostgreSQL refuses changes once it has ended.
  */
 class FamilyMember extends Model
@@ -18,7 +19,7 @@ class FamilyMember extends Model
 
     protected $guarded = ['*'];
 
-    protected $hidden = ['tenant_id'];
+    protected $hidden = ['tenant_id', 'active_branch_id'];
 
     protected $attributes = ['is_head' => false];
 

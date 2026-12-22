@@ -28,6 +28,11 @@ class BeneficiaryService extends ManagedRecordService
         return 'beneficiary';
     }
 
+    protected function branchChangeRefusal(): string
+    {
+        return 'End the active family membership before changing the branch, or move the whole family.';
+    }
+
     protected function requiredFields(): array
     {
         return ['beneficiary_code', 'full_name'];

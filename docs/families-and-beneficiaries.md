@@ -28,7 +28,8 @@ Migrations for new tenant tables can use `SecuresTenantTables`, which adds the p
 ## Branches and permissions
 
 Every family and beneficiary has one managing branch. A user needs the permission **and** access to that
-branch. Moving a record needs access to both branches. A family and its active members always share a branch.
+branch. Moving a record needs access to both branches. A family and its active members always share a branch, which
+PostgreSQL enforces: see [family-membership-rules.md](family-membership-rules.md#branches).
 
 | Permission | Allows |
 |---|---|
@@ -71,6 +72,7 @@ All need a signed-in user, and return JSON.
 |---|---|
 | `GET, POST /families`, `GET, PATCH /families/{id}` | List, create, view, update |
 | `POST /families/{id}/archive`, `/restore` | Archive, restore |
+| `POST /families/{id}/move` | Move the family and its active members to another branch |
 | `GET, POST /families/{id}/members` | Active members; add one |
 | `PATCH /families/{id}/members/{membership}` | Correct the relationship or notes |
 | `PUT /families/{id}/head` | Change or remove the head |
@@ -88,11 +90,11 @@ beneficiaries `membership` (`member` or `independent`).
 ## Security log
 
 Written to the existing security log after commit: `family.` and `beneficiary.` `created`, `updated`, `archived`,
-`restored`; `family_membership.` `started`, `ended`, `transferred`, `updated`; `family.head_changed`;
+`restored`; `family.moved`; `family_membership.` `started`, `ended`, `transferred`, `updated`; `family.head_changed`;
 `beneficiary_contact.` `added`, `updated`, `removed`.
 
 Entries hold the tenant, actor and record IDs. Updates list the names of changed fields, with before and after
-values only for branch and status. Names, national IDs, contacts and notes are never written.
+values only for branch and status. A move also lists the IDs of the members who moved. Names, national IDs, contacts and notes are never written.
 
 ## Tests
 

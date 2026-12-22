@@ -7,6 +7,7 @@ use App\Domain\Beneficiaries\Models\Family;
 use App\Domain\Beneficiaries\Models\FamilyMember;
 use App\Domain\Beneficiaries\Services\BeneficiaryService;
 use App\Domain\Beneficiaries\Services\FamilyService;
+use App\Domain\Identity\Models\User;
 use RuntimeException;
 
 class FamilyMembershipTest extends BeneficiariesTestCase
@@ -168,6 +169,79 @@ class FamilyMembershipTest extends BeneficiariesTestCase
         $this->assertCount(2, $this->periods());
     }
 
+    public function test_a_family_moves_with_its_active_members_only(): void
+    {
+        $former = $this->beneficiary('P2');
+        $this->assign($this->first, $this->person, ['is_head' => true]);
+        $this->assign($this->first, $former);
+        $this->asTenant($this->tenantA, fn () => $this->memberships()->end($this->admin, $former));
+        $this->securityLog->clear();
+
+        $this->move();
+
+        [$here, $there] = [$this->branches['A1'], $this->branches['A2']];
+        $this->asTenant($this->tenantA, function () use ($former, $here, $there) {
+            $this->assertSame([$there, $there, $here], [$this->first->fresh()->branch_id, $this->person->fresh()->branch_id, $former->fresh()->branch_id]);
+            $this->assertSame([$there], $this->person->memberships()->pluck('branch_id')->all());
+            $this->assertSame([$here], $former->memberships()->pluck('branch_id')->all());
+        });
+
+        $record = $this->securityLog->getRecords()[0];
+        $this->assertSame('family.moved', $record->message);
+        $this->assertSame([['branch_id' => $here], ['branch_id' => $there], [$this->person->id]],
+            [$record->context['before'], $record->context['after'], $record->context['beneficiary_ids']]);
+    }
+
+    public function test_a_failed_move_changes_nothing(): void
+    {
+        $this->assign($this->first, $this->person);
+        $this->securityLog->clear();
+
+        // Fails after the members have been moved.
+        Family::updating(fn () => throw new RuntimeException('failure'));
+
+        try {
+            $this->move();
+            $this->fail('The failure was swallowed.');
+        } catch (RuntimeException) {
+        } finally {
+            Family::flushEventListeners();
+            Family::clearBootedModels();
+        }
+
+        $this->asTenant($this->tenantA, fn () => $this->assertSame(
+            array_fill(0, 3, $this->branches['A1']),
+            [$this->first->fresh()->branch_id, $this->person->fresh()->branch_id, $this->person->activeMembership->branch_id],
+        ));
+        $this->assertSame([], $this->loggedEvents());
+    }
+
+    public function test_moving_a_family_needs_permission_for_it_and_its_members_in_both_branches(): void
+    {
+        $this->assign($this->first, $this->person);
+        $both = ['families.update', 'beneficiaries.update'];
+        $refused = [
+            $this->createUser($this->tenantA, 'source@a.test', $both, ['A1']),
+            $this->createUser($this->tenantA, 'target@a.test', $both, ['A2']),
+            $this->createUser($this->tenantA, 'families@a.test', ['families.update'], ['A1', 'A2']),
+            $this->createUser($this->tenantA, 'people@a.test', ['beneficiaries.update'], ['A1', 'A2']),
+        ];
+
+        foreach ($refused as $actor) {
+            $this->assertForbidden(fn () => $this->move($actor));
+        }
+
+        $this->assertForbidden(fn () => $this->move(branch: 'B1'));
+        $this->move($this->createUser($this->tenantA, 'mover@a.test', $both, ['A1', 'A2']));
+    }
+
+    public function test_an_archived_family_cannot_move(): void
+    {
+        $this->first = $this->family('F3', attributes: ['status' => 'archived']);
+
+        $this->assertInvalid('status', fn () => $this->move());
+    }
+
     public function test_archived_records_cannot_join_and_active_members_cannot_be_archived(): void
     {
         $this->assertInvalid('beneficiary_id', fn () => $this->assign($this->first, $this->beneficiary('P2', attributes: ['status' => 'archived'])));
@@ -256,6 +330,12 @@ class FamilyMembershipTest extends BeneficiariesTestCase
     private function transfer(Family $family, array $attributes = []): FamilyMember
     {
         return $this->asTenant($this->tenantA, fn () => $this->memberships()->transfer($this->admin, $this->person, $family, $attributes));
+    }
+
+    private function move(?User $actor = null, string $branch = 'A2'): Family
+    {
+        return $this->asTenant($this->tenantA, fn () => $this->app->make(FamilyService::class)
+            ->moveToBranch($actor ?? $this->admin, $this->first, ['branch_id' => $this->branches[$branch]]));
     }
 
     private function end(array $attributes = []): FamilyMember

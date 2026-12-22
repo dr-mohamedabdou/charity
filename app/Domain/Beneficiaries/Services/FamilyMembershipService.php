@@ -174,6 +174,7 @@ class FamilyMembershipService
         $member->forceFill([
             'family_id' => $family->id,
             'beneficiary_id' => $beneficiary->id,
+            'branch_id' => $family->branch_id,
             'relationship' => $relationship,
             'is_head' => $isHead,
             'started_at' => $startedAt,
