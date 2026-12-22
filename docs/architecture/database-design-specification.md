@@ -77,15 +77,17 @@ For MVP, a user belongs to one tenant. Authorization requires authentication, tr
 ## 5. Families and beneficiaries
 
 ### `families`
-`id`, `tenant_id`, optional `branch_id`, `family_code`, address/location fields, household size, status, timestamps. Unique `(tenant_id,family_code)`.
+`id`, `tenant_id`, `branch_id`, `family_code`, `name`, `address`, `city`, `district`, `notes`, `status` (`active`, `inactive`, `archived`), timestamps. Unique `(tenant_id,family_code)`.
+
+`branch_id` is required, because a record without a branch is visible only to users with organization-wide access. Household size is not stored; it is the number of active members.
 
 ### `beneficiaries`
-`id`, `tenant_id`, `beneficiary_code`, `full_name`, optional national ID/date of birth/gender/marital status/phone/occupation/income, protected health notes, status, timestamps. Collect only necessary personal data; mask sensitive identifiers and restrict access.
+`id`, `tenant_id`, `branch_id`, `beneficiary_code`, `full_name`, status, timestamps, and optional national ID, gender, date of birth, marital status, occupation, employment status, monthly income, education level, health notes, address, city, district and notes. Unique `(tenant_id,beneficiary_code)` and, when supplied, `(tenant_id,national_id)`. Phone numbers are held only in `beneficiary_contacts`. National ID, monthly income and health notes need `beneficiaries.view_sensitive`. Collect only necessary personal data; mask sensitive identifiers and restrict access.
 
 ### `family_members`
-`id`, `tenant_id`, `family_id`, `beneficiary_id`, relationship, `valid_from`, nullable `valid_to`, `is_head`.
+`id`, `tenant_id`, `family_id`, `beneficiary_id`, optional `relationship` to the head, `is_head`, `started_at`, nullable `ended_at`, `notes`, timestamps. A membership is active while `ended_at` is null. (The dates were first named `valid_from` and `valid_to`; renamed in the approved Milestone 3 scope.)
 
-**Membership rule** (approved 2026-12-22, to be implemented in Milestone 3):
+**Membership rule** (approved 2026-12-22, implemented in Milestone 3):
 
 1. A beneficiary has at most one active family membership at any time.
 2. A beneficiary can move to another family once the previous membership has ended.
@@ -93,10 +95,12 @@ For MVP, a user belongs to one tenant. Authorization requires authentication, tr
 4. A beneficiary may belong to no family, as an independent beneficiary.
 5. The rule applies within a tenant, and tenant isolation is preserved.
 
-PostgreSQL must enforce the rule, not only the application. Proposed: an exclusion constraint on `tenant_id`, `beneficiary_id` and the membership period (needs the `btree_gist` extension; to be verified), and no `DELETE` privilege for the application role.
+PostgreSQL enforces rule 1 with the partial unique index `uq_active_family_membership` on `(tenant_id, beneficiary_id) WHERE ended_at IS NULL`, and rule 3 by giving the application role no `DELETE` privilege and no way to change an ended membership. `uq_active_family_head` allows one active head per family. That the dates of past memberships do not overlap is checked by the application only.
+
+See [families-and-beneficiaries.md](../families-and-beneficiaries.md) and [family-membership-rules.md](../family-membership-rules.md).
 
 ### `beneficiary_contacts`
-Additional contact methods with type, value, and preferred flag.
+`id`, `tenant_id`, `beneficiary_id`, `contact_type` (`mobile`, `phone`, `email`, `other`), `contact_value`, `is_primary`, `notes`, timestamps. Values may repeat, because households share phones. At most one contact per beneficiary is primary.
 
 ## 6. Social assessment and eligibility
 

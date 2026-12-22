@@ -128,29 +128,37 @@ Permission catalogue entries may be platform-defined; role assignments remain te
 erDiagram
   TENANTS ||--o{ FAMILIES : owns
   TENANTS ||--o{ BENEFICIARIES : owns
+  BRANCHES ||--o{ FAMILIES : manages
+  BRANCHES ||--o{ BENEFICIARIES : manages
   FAMILIES ||--o{ FAMILY_MEMBERS : contains
   BENEFICIARIES ||--o{ FAMILY_MEMBERS : joins
   BENEFICIARIES ||--o{ BENEFICIARY_CONTACTS : has
   FAMILIES {
     uuid id PK
     uuid tenant_id FK
+    uuid branch_id FK
     string family_code
+    string name
     string status
   }
   BENEFICIARIES {
     uuid id PK
     uuid tenant_id FK
+    uuid branch_id FK
     string beneficiary_code
     string full_name
     string national_id
+    string status
   }
   FAMILY_MEMBERS {
     uuid id PK
     uuid tenant_id FK
     uuid family_id FK
     uuid beneficiary_id FK
-    date valid_from
-    date valid_to
+    string relationship
+    boolean is_head
+    date started_at
+    date ended_at
   }
   BENEFICIARY_CONTACTS {
     uuid id PK
@@ -158,10 +166,11 @@ erDiagram
     uuid beneficiary_id FK
     string contact_type
     string contact_value
+    boolean is_primary
   }
 ```
 
-Families have many membership records; beneficiaries may have historical memberships. Memberships of one beneficiary must never overlap in time, and are never deleted; see the membership rule in the database design specification.
+Families have many membership records; beneficiaries may have historical memberships. A beneficiary has at most one membership with no `ended_at`, and a family at most one such membership with `is_head`; partial unique indexes enforce both. Memberships are never deleted; see the membership rule in the database design specification.
 
 ## 6. Social assessment and eligibility
 

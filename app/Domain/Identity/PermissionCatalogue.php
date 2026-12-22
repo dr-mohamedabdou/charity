@@ -21,9 +21,20 @@ final class PermissionCatalogue
         'branches.manage' => 'Create and change branches',
         'branches.assign' => 'Give users access to branches',
 
-        // Reserved for later milestones; nothing checks these yet.
+        'families.view' => 'View families',
+        'families.create' => 'Create families',
+        'families.update' => 'Update families',
+        'families.archive' => 'Archive and restore families',
+        'families.manage_members' => 'Manage family members and heads',
         'beneficiaries.view' => 'View beneficiaries',
         'beneficiaries.create' => 'Create beneficiaries',
+        'beneficiaries.update' => 'Update beneficiaries',
+        'beneficiaries.archive' => 'Archive and restore beneficiaries',
+        'beneficiaries.view_sensitive' => 'View and change national IDs, income and health notes',
+        'beneficiary_contacts.view' => 'View beneficiary contacts',
+        'beneficiary_contacts.manage' => 'Manage beneficiary contacts',
+
+        // Reserved for later milestones; nothing checks these yet.
         'assistance.view' => 'View assistance requests',
         'assistance.approve' => 'Approve assistance requests',
         'finance.view' => 'View finance records',

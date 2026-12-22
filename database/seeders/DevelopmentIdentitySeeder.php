@@ -18,12 +18,19 @@ class DevelopmentIdentitySeeder extends Seeder
     private const ROLES = [
         'branch-manager' => ['Branch Manager', [
             'users.view', 'users.create', 'users.update', 'roles.view', 'roles.assign', 'branches.view', 'branches.assign',
-            'beneficiaries.view', 'beneficiaries.create', 'assistance.view', 'assistance.approve', 'reports.view',
+            'families.view', 'families.create', 'families.update', 'families.archive', 'families.manage_members',
+            'beneficiaries.view', 'beneficiaries.create', 'beneficiaries.update', 'beneficiaries.archive', 'beneficiaries.view_sensitive',
+            'beneficiary_contacts.view', 'beneficiary_contacts.manage',
+            'assistance.view', 'assistance.approve', 'reports.view',
         ]],
-        'researcher' => ['Researcher', ['beneficiaries.view', 'beneficiaries.create']],
-        'assistance-officer' => ['Assistance Officer', ['beneficiaries.view', 'assistance.view']],
+        'researcher' => ['Researcher', [
+            'families.view', 'families.create', 'families.update', 'families.manage_members',
+            'beneficiaries.view', 'beneficiaries.create', 'beneficiaries.update', 'beneficiaries.view_sensitive',
+            'beneficiary_contacts.view', 'beneficiary_contacts.manage',
+        ]],
+        'assistance-officer' => ['Assistance Officer', ['families.view', 'beneficiaries.view', 'beneficiary_contacts.view', 'assistance.view']],
         'accountant' => ['Accountant', ['finance.view', 'finance.manage', 'reports.view']],
-        'read-only' => ['Read Only', ['branches.view', 'beneficiaries.view', 'assistance.view', 'reports.view']],
+        'read-only' => ['Read Only', ['branches.view', 'families.view', 'beneficiaries.view', 'assistance.view', 'reports.view']],
     ];
 
     public function run(TenantDatabaseContext $database, IdentityProvisioner $provisioner, Tenant $tenant): void
