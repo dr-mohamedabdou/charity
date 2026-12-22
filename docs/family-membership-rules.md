@@ -59,8 +59,9 @@ lets a family move while its history stays as it was. They are deferrable, and
 
 Memberships that had already ended when this column was added were given their family's branch at that time.
 
-A family's assessments, classifications and eligibility decisions become accessible to the new branch, and no longer
-to the old one. See [social-assessments.md](social-assessments.md#branches).
+A family's assessments, classifications, eligibility decisions and assistance requests become accessible to the new
+branch, and no longer to the old one. See [social-assessments.md](social-assessments.md#branches) and
+[assistance.md](assistance.md#branches).
 
 Access is decided by branch, so history leaves out the name of anyone, or any family, now managed by a branch the
 user cannot reach.

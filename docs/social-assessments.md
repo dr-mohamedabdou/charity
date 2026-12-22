@@ -63,7 +63,8 @@ there is no current decision.
 - A mistake is corrected by a new decision.
 - Each decision keeps the name the type of support had at the time.
 
-`assistance_types` holds only the list of types. Requests, approval and distribution belong to Milestone 5.
+Requests use these decisions; see [assistance.md](assistance.md#requests), which also describes the two settings that a
+type of support has for them.
 
 ## Branches
 
