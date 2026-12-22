@@ -1,0 +1,207 @@
+# Database Design Specification
+## Charity Management SaaS Platform
+
+**Version:** 1.0 — reconstructed project baseline  
+**Database:** PostgreSQL | **Architecture:** Modular monolith, shared-database multi-tenancy
+
+## 1. Purpose and scope
+
+This document defines the database baseline for a SaaS platform serving independent charities. The platform replaces fragmented spreadsheets and manual processes with controlled beneficiary records, social assessments, assistance workflows, donor/donation records, basic cash management, documents, and audit history.
+
+### Confirmed decisions
+
+| Area | Decision |
+|---|---|
+| Organization structure | Independent organizations; each charity is a tenant |
+| Tenancy | Shared PostgreSQL database and schema |
+| Application architecture | Modular monolith |
+| Branches | Supported; branch-level access is separate from tenant isolation |
+| Beneficiary model | Families and independent individuals |
+| Approvals | Configurable by organization and assistance type |
+| Accounting | Basic operational cash management, not double-entry accounting |
+| Financial accounts | Bank accounts and cashboxes; e-wallets can be supported |
+
+### MVP modules
+- Tenants, branches, tenant settings.
+- Users, roles, permissions, branch access.
+- Families, beneficiaries, family memberships.
+- Social assessments, criteria, classifications, eligibility history.
+- Assistance types, requests, configurable approvals, distributions.
+- Donors, donations, allocations, receipts.
+- Financial accounts, operational transactions, expenses.
+- Private documents, document links, audit logs.
+- Controlled Excel import/export.
+
+Out of MVP: full accounting, HR/payroll, inventory, procurement, online donation gateway, donor/beneficiary portals, advanced BI.
+
+## 2. Design conventions
+
+- Plural `snake_case` table names; `snake_case` columns.
+- UUID primary keys.
+- Tenant-owned tables include `tenant_id`.
+- Add nullable `branch_id` only where organization-wide records are allowed.
+- Use `timestamptz` for timestamps and UTC storage.
+- Use `numeric(14,2)` for money, never floating point.
+- Add `created_at`, `updated_at`; use `deleted_at` selectively.
+- Use tenant-aware composite foreign keys: parent `UNIQUE (tenant_id, id)`, child FK `(tenant_id, parent_id)`.
+- Use database constraints for stable invariants; business services for multi-row rules.
+
+## 3. Platform and organization
+
+### `tenants`
+`id uuid PK`, `name`, `slug UNIQUE`, `legal_name`, `status`, `timezone`, `locale`, timestamps. A tenant is one independent charity.
+
+### `branches`
+`id`, `tenant_id FK`, `code`, `name`, `address`, `phone`, `is_active`, timestamps. Constraints: `UNIQUE (tenant_id,id)` and `UNIQUE (tenant_id,code)`.
+
+### `tenant_settings`
+`id`, `tenant_id UNIQUE FK`, `settings jsonb`, timestamps. Do not store plaintext secrets in settings.
+
+### `plans` and `subscriptions`
+Platform-level billing tables. `plans` contains code, name, limits/features JSONB and active status. `subscriptions` links tenant and plan with status and effective dates.
+
+## 4. Identity and access management
+
+Tables:
+- `users`: tenant-scoped login identity; name, email, password hash, active status, last login.
+- `roles`: tenant-defined roles.
+- `permissions`: platform-defined permission catalogue.
+- `role_permissions`: role-to-permission mapping.
+- `user_roles`: user-to-role mapping.
+- `user_branch_access`: branch grants.
+
+For MVP, a user belongs to one tenant. Authorization requires authentication, trusted tenant resolution, tenant membership, permission check, and branch-scope check. UI hiding is not authorization.
+
+## 5. Families and beneficiaries
+
+### `families`
+`id`, `tenant_id`, optional `branch_id`, `family_code`, address/location fields, household size, status, timestamps. Unique `(tenant_id,family_code)`.
+
+### `beneficiaries`
+`id`, `tenant_id`, `beneficiary_code`, `full_name`, optional national ID/date of birth/gender/marital status/phone/occupation/income, protected health notes, status, timestamps. Collect only necessary personal data; mask sensitive identifiers and restrict access.
+
+### `family_members`
+`id`, `tenant_id`, `family_id`, `beneficiary_id`, relationship, `valid_from`, nullable `valid_to`, `is_head`. Preserve membership history. Prevent overlapping active memberships unless an explicit business exception is approved.
+
+### `beneficiary_contacts`
+Additional contact methods with type, value, and preferred flag.
+
+## 6. Social assessment and eligibility
+
+- `social_assessments`: tenant/branch, either `family_id` or `beneficiary_id`, assessment date, researcher, status, opinion, notes, submission/approval timestamps.
+- `assessment_criteria`: tenant-configurable assessment criteria.
+- `assessment_values`: recorded criterion values per assessment.
+- `beneficiary_classifications`: tenant-defined classification bands.
+- `beneficiary_classification_assignments`: dated classification history for a family or individual.
+- `eligibility_history`: eligibility decisions, reasons, effective dates, reviewer.
+
+**XOR rule:** social assessments, classification assignments, and eligibility records must reference exactly one subject: family OR individual beneficiary. Enforce with `CHECK ((family_id IS NOT NULL)::int + (beneficiary_id IS NOT NULL)::int = 1)` or equivalent.
+
+## 7. Assistance
+
+### `assistance_types`
+Tenant-configurable assistance types, code, name, description, permitted subject type (`family`, `individual`, `both`), assessment requirement, active status.
+
+### `assistance_requests`
+Tenant/branch, assistance type, exactly one family or beneficiary subject, requested amount/quantity, date, status, priority, notes, creator, timestamps. Validate subject type against assistance type.
+
+### `assistance_distributions`
+Request reference, date, amount/quantity, delivery method, recipient acknowledgement, status, creator. Multiple partial distributions may be allowed; enforce cumulative limits transactionally.
+
+## 8. Configurable approvals
+
+- `approval_workflows`: logical tenant workflow, optionally associated with assistance type.
+- `approval_workflow_versions`: immutable published versions.
+- `approval_workflow_steps`: ordered steps belonging to a version.
+- `approval_requests`: workflow instance linked to business request and exact version.
+- `approval_actions`: actor, action, comment, timestamp.
+
+Editing a workflow creates a new published version; running requests remain bound to their original version. MVP approval scope is assistance requests; expense approval is not included.
+
+## 9. Donors and donations
+
+- `donors`: tenant donor code, donor type (individual/organization/anonymous), optional name/contact details, active status.
+- `donations`: tenant/branch, optional donor, donation number/date/type, payment method, amount/currency, restriction details, status. Types include cash, zakat, sadaqah, sponsorship, restricted, and in-kind.
+- In-kind donations include item description and quantity; estimated value is optional and distinct from cash received.
+- `donation_allocations`: donation-to-purpose/fund allocations; allocation totals must not exceed received value.
+- `donation_receipts`: receipt number, donation, issue date, issuer, delivery method, status.
+
+Receipt cardinality (one receipt versus multiple reissues) remains an explicit business decision.
+
+## 10. Basic operational finance
+
+### `financial_accounts`
+Tenant, nullable branch, account code/name, `account_type` (`cashbox`, `bank`, `e_wallet`), currency, opening balance, active status.
+
+### `financial_transactions`
+Tenant/branch, transaction number/type (`receipt`, `payment`, `transfer`, `adjustment`), date, description, status (`draft`, `posted`, `voided`), creator/poster/timestamps.
+
+### `financial_transaction_lines`
+Tenant, transaction, account, direction (`in`/`out`), positive amount, currency, description.
+
+These are operational account movements, **not double-entry journal lines**. Transfers require equal inbound/outbound totals in the same currency, at least two accounts, and atomic posting. Posted transactions are immutable; corrections use reversal/void processes.
+
+### `expense_categories` and `expenses`
+Tenant-defined categories; expenses have number/date/category/amount/description/status and optional linked financial transaction. Uploaded evidence is managed through `documents` and `document_links`, not an ambiguous `expense_documents` table.
+
+## 11. Documents and audit
+
+- `documents`: tenant, storage disk/key, original filename, MIME type, size, checksum, uploader, visibility classification, timestamps.
+- `document_links`: document-to-entity association. For sensitive entities, prefer explicit link tables or enforce strict tenant validation.
+- `audit_logs`: tenant, actor, action, subject type/id, redacted old/new JSON, IP/user-agent, occurrence time.
+
+Store file bytes in private object storage. Use authorization checks and short-lived signed URLs. Never log passwords, tokens, full national IDs, or document contents.
+
+## 12. Tenant isolation and RLS
+
+Enable RLS on every tenant-owned table and consider `FORCE ROW LEVEL SECURITY`. Runtime DB role must not be superuser, table owner where avoidable, or `BYPASSRLS`. Use a separate migration/owner role.
+
+Set tenant context transaction-locally, e.g.:
+
+```sql
+SELECT set_config('app.current_tenant_id', :tenant_id, true);
+```
+
+The third argument makes it transaction-local. All tenant queries must execute within the transaction carrying that context. Do not use session-level tenant variables with pooled connections. Missing context must fail closed.
+
+Example:
+
+```sql
+ALTER TABLE branches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE branches FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY branches_tenant_isolation ON branches
+USING (tenant_id = current_setting('app.current_tenant_id', true)::uuid)
+WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
+```
+
+Tenant resolution must use trusted hostname/domain mapping or authenticated membership; do not trust arbitrary request `tenant_id` values or expose unrestricted tenant enumeration. RLS does not replace branch authorization.
+
+## 13. Indexing
+
+Index tenant IDs, foreign keys, tenant-specific codes, common `(tenant_id,status)` and `(tenant_id,branch_id,status)` filters, and common date filters. Add JSONB GIN indexes only for demonstrated query patterns.
+
+## 14. Excel migration
+
+Use a staged import: upload, column mapping, normalization, validation, duplicate detection, preview, conflict resolution, chunked import, and summary report. Never import credentials, hidden helper/formula columns, or unrelated personal data. Do not log national IDs or phone numbers in row errors. Do not auto-merge ambiguous people by name similarity alone.
+
+## 15. Future accounting extension
+
+When approved, add separate `chart_of_accounts`, `accounting_periods`, `journal_entries`, `journal_entry_lines`, `cost_centers`, `fund_accounts`, and `bank_reconciliations`. Do not reinterpret operational transaction lines as journal lines.
+
+## 16. Acceptance criteria
+
+- Cross-tenant reads/writes are blocked by application controls and RLS under runtime role.
+- Branch-restricted users cannot access unauthorized branches.
+- Family and individual beneficiary workflows both work.
+- Subject XOR constraints are enforced.
+- Workflow instances preserve immutable versions.
+- Transfers balance by currency and post atomically.
+- Posted financial transactions cannot be silently edited.
+- Private documents require authorization.
+- Sensitive values are redacted from logs.
+- Imports expose conflicts and row-level outcomes.
+
+## 17. Open decisions
+
+Donation receipt cardinality; multiple active family memberships; in-kind unit/catalog design; branch visibility for donors and financial accounts; multi-currency rules; trusted tenant lookup mechanism; sensitive-data retention; future expense approval.
