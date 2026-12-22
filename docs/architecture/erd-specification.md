@@ -306,6 +306,8 @@ erDiagram
   ASSISTANCE_REQUESTS ||--o{ ASSISTANCE_DISTRIBUTIONS : fulfilled
   ASSISTANCE_DISTRIBUTIONS ||--|{ ASSISTANCE_DISTRIBUTION_ITEMS : contains
   ASSISTANCE_ALLOCATIONS ||--o{ ASSISTANCE_DISTRIBUTION_ITEMS : delivered
+  ASSISTANCE_ALLOCATIONS ||--o{ ASSISTANCE_ALLOCATION_RELEASES : released
+  ASSISTANCE_REQUESTS ||--o{ ASSISTANCE_REQUEST_CLOSURES : closed
   ASSISTANCE_REQUESTS {
     uuid id PK
     uuid tenant_id FK
@@ -394,11 +396,25 @@ erDiagram
     decimal delivered_quantity
     decimal released_quantity
   }
+  ASSISTANCE_ALLOCATION_RELEASES {
+    uuid id PK
+    uuid tenant_id FK
+    uuid allocation_id FK
+    decimal quantity
+    uuid released_by_user_id FK
+  }
+  ASSISTANCE_REQUEST_CLOSURES {
+    uuid id PK
+    uuid tenant_id FK
+    uuid assistance_request_id FK
+    uuid closed_by_user_id FK
+  }
   ASSISTANCE_DISTRIBUTIONS {
     uuid id PK
     uuid tenant_id FK
     uuid assistance_request_id FK
     uuid branch_id FK
+    string kind
     date distributed_on
     uuid recipient_beneficiary_id FK
     timestamp reversed_at

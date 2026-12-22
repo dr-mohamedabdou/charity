@@ -20,11 +20,22 @@ The rules are in [assistance.md](../assistance.md). This records the decisions b
 - A type's own workflow that has no published version blocks submission. Falling back to the default could skip an
   approval that someone was about to require.
 - The step being decided is named in the request, so nobody approves a step they have not seen.
-- If a delivery is reversed after the request was closed, the request opens again. The reason for the earlier closing
-  is kept until it is closed again.
+- If a delivery is reversed after the request was closed, the request opens again.
 - A type changed to require eligibility after an approval does not block that request.
 - Quantities are limited to 999,999,999.99 per item and compared in hundredths.
 - A delivery's items must be saved in the same transaction as the delivery, which PostgreSQL checks by its time.
+
+## Changes after review
+
+Approved 2026-12-22, in the fifth migration and before any use:
+
+- Each release and closing is its own record; before, a second one replaced the reason and person of the first.
+- One delivery is of money or in kind, by a method that suits it, so that finance can post it as one payment.
+- The estimated value is per unit.
+- A delivery is not dated before its allocation. Handovers must therefore be allocated on or before the day.
+- The currency is fixed once money was requested.
+- The final approver does not record the delivery. The submitter may, so two people are enough for a
+  workflow with one step.
 
 ## Limits
 

@@ -27,6 +27,8 @@ draft ──► in_review ──► approved ──► completed   everything ap
 - A subject has at most one undecided request (`draft`, `in_review` or `returned`) for each type. Once it is approved,
   another can be made. A request also lists the IDs of other open requests of the same type in the same family.
 - Items are `money`, in the organization's currency, or `in_kind`, with a description and unit. There is no catalogue.
+  `estimated_unit_value` is the value of **one unit**, not of the whole line.
+- The organization's currency cannot change once money has been requested, even in a draft.
 - Submitting fixes what was asked as a **revision** and gives the request its number. If it is returned, a copy can be
   edited and submitted again; the earlier revision stays as it was.
 - An archived family or beneficiary can only have requests rejected, withdrawn or closed, allocations released and
@@ -59,10 +61,14 @@ requests waiting there stay until someone gets the role, or are withdrawn and ma
 ## Allocation and delivery
 
 - An item can be allocated in parts, and an allocation delivered in parts. The planned date belongs to the allocation.
-- A delivery is recorded only once it has happened: not in the future, and not before the approval. It names a
+- A delivery is of money or in kind, never both. Money: `cash`, `bank_transfer`, `e_wallet`, `voucher`, `other`.
+  In kind: `voucher`, `collection`, `home_delivery`, `other`.
+- Whoever gave the final approval cannot record the delivery. Someone who decided an earlier step can.
+- A delivery is recorded only once it has happened: not in the future, and not before the day it was allocated. It names a
   beneficiary on record (the person concerned or a current member of the family) or someone else and their
   relationship, and how receipt was acknowledged. Never enter national IDs here.
 - Releasing an allocation gives back what has not been delivered. Closing a request releases everything that is left.
+  Every release and closing is kept as its own record, with its reason.
 - A wrong delivery is **reversed** once, with a reason, and stays visible. The request opens again.
 - Allocations and deliveries carry a `client_reference`, a UUID chosen by the client, so that a repeated submission is
   refused instead of saved twice.
@@ -107,8 +113,8 @@ Run the commands where the owner role's credentials are configured, not on a pro
 php artisan migrate --database=pgsql_owner --force
 ```
 
-This runs the four migrations `2026_12_26_000001` to `2026_12_26_000004`. They only add; existing types of support
-start with `requires_eligibility` on. Do not roll them back once there is real data: that deletes every request,
+This runs the five migrations `2026_12_26_000001` to `2026_12_26_000005`. Existing types of support start with
+`requires_eligibility` on. The fifth refuses to run if there are already assistance requests, so run all five together. Do not roll them back once there is real data: that deletes every request,
 approval and delivery.
 
 **2. Seed the permissions.** Only Organization Administrators receive them.
@@ -121,12 +127,12 @@ php artisan db:seed --class=PermissionSeeder --force
 [Milestone 4](social-assessments.md#milestone-4-deployment-instructions). There is still no screen for this.
 
 **4. Publish a workflow for each organization.** Until then nothing can be submitted. Its approvers must be different
-people from those who submit.
+people from those who submit, and the last one different from those who record deliveries.
 
 **5. Verify.**
 
-- [ ] `php artisan migrate:status --database=pgsql_owner` shows all four as `Ran`.
-- [ ] The query below returns 13 rows, all `t`.
+- [ ] `php artisan migrate:status --database=pgsql_owner` shows all five as `Ran`.
+- [ ] The query below returns 15 rows, all `t`.
 - [ ] A user without the new permissions gets 403 from `GET /assistance-requests`; a user of another organization gets
   404 for a request's address.
 - [ ] A user limited to one branch sees only that branch's requests.
@@ -152,9 +158,12 @@ WHERE relkind = 'r' AND (relname LIKE 'approval\_%' OR relname LIKE 'assistance\
 | Items are approved only after an approved round | Restrictive policy |
 | Allocation and delivery need an approved request | Restrictive policies |
 | Delivered ≤ allocated ≤ approved ≤ requested | Totals kept by triggers, with check constraints |
+| A delivery is of one kind, by a suitable method, and not recorded by the final approver | Trigger, check constraint, restrictive policy |
+| Releases and closings are recorded, and never change | Restrictive policies; no `UPDATE` privilege |
+| The currency is fixed once money was requested | Trigger |
 | A delivery's items are saved with it, and reversal happens once | Restrictive policies |
 
-The three functions that keep totals run as the owner role, because the runtime role may not write totals. Their
+The four functions that keep totals run as the owner role, because the runtime role may not write totals. Their
 search path is fixed, they can only be called by their triggers, and row-level security binds them too.
 
 Checked by the application only, while the subject and the request are locked: status transitions, the approver's role
@@ -197,3 +206,13 @@ separate PHP processes.
 
 Milestone 6 adds accounts and donations. Money deliveries recorded before then have no account behind them. Milestone 6
 must set a cut-off date, and treat earlier deliveries as part of the opening balances instead of posting them again.
+
+| Stage | For finance |
+|---|---|
+| Approval | Permission only; nothing to post |
+| Allocation | Can reserve funds; nothing leaves |
+| Delivery of `kind` `money` | The only thing that posts a payment |
+| Reversal | Posts the opposite |
+
+Still to be designed there: linking allocations to a source of funds, telling a recording mistake from money that was
+returned, and deliveries dated in a closed period.
