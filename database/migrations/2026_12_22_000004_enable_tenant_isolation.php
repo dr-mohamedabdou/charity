@@ -27,7 +27,8 @@ return new class extends Migration
 
         // Not forced: the resolver function below runs as the table owner and has
         // to see tenants before any context exists. The runtime role stays bound
-        // by the policy and may only read.
+        // by the policy and may only read. OR REPLACE, because migrate:fresh drops
+        // tables but leaves functions behind.
         DB::unprepared(<<<SQL
             ALTER TABLE tenants ENABLE ROW LEVEL SECURITY;
 
@@ -36,7 +37,7 @@ return new class extends Migration
 
             GRANT SELECT ON tenants TO {$runtimeRole};
 
-            CREATE FUNCTION public.resolve_tenant_by_slug(requested_slug text)
+            CREATE OR REPLACE FUNCTION public.resolve_tenant_by_slug(requested_slug text)
                 RETURNS TABLE (id uuid, status text)
                 LANGUAGE sql STABLE SECURITY DEFINER
                 SET search_path = pg_catalog, pg_temp
