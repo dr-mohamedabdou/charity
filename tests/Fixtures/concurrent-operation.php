@@ -18,6 +18,7 @@ use App\Domain\Beneficiaries\Services\FamilyService;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\Services\AccountService;
+use App\Domain\Finance\Services\ClosingService;
 use App\Domain\Finance\Services\ReversalService;
 use App\Domain\Finance\Services\TransactionService;
 use App\Domain\Identity\Models\User;
@@ -59,6 +60,7 @@ try {
             'post-transaction' => $service(TransactionService::class)->post($actor, FinancialTransaction::findOrFail($firstId), ['version' => $secondId]),
             'reverse-transaction' => $service(ReversalService::class)->reverse($actor, FinancialTransaction::findOrFail($firstId), ['kind' => 'correction', 'reason' => 'x', 'client_reference' => $secondId]),
             'record-income' => $service(TransactionService::class)->record($actor, json_decode($firstId, true)),
+            'close-books' => $service(ClosingService::class)->close($actor, ['closed_through' => $firstId, 'pending_drafts' => $secondId]),
             'end-account' => $service(AccountService::class)->deactivate($actor, FinancialAccount::findOrFail($firstId), ['reason' => $secondId]),
             'draft' => $service(AssistanceRequestService::class)->create($actor, ['family_id' => $firstId, 'assistance_type_id' => $secondId]),
             'approve' => $service(ApprovalService::class)->decide($actor, $request(), ApprovalDecision::Approve, ['step_id' => $secondId]),

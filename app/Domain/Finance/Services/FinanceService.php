@@ -3,6 +3,7 @@
 namespace App\Domain\Finance\Services;
 
 use App\Domain\Finance\Models\FinancialAccount;
+use App\Domain\Finance\Models\FinancialClosing;
 use App\Domain\Identity\Models\User;
 use App\Domain\Identity\Services\AccessControl;
 use App\Domain\Identity\Services\SecurityLog;
@@ -55,7 +56,14 @@ abstract class FinanceService
 
     protected function dateRules(): array
     {
-        return ['date_format:Y-m-d', 'after:1900-01-01', "before_or_equal:{$this->today()}"];
+        // The day after the last closed one is the first that can be used.
+        return ['date_format:Y-m-d', 'after:'.(FinancialClosing::closedThrough() ?? '1900-01-01'), "before_or_equal:{$this->today()}"];
+    }
+
+    /** Names the lock between closing the books, which needs it alone, and posting, which shares it. */
+    protected function closingLock(): string
+    {
+        return "financial_closing:{$this->context->id()}";
     }
 
     protected function today(): string

@@ -74,6 +74,47 @@ class FinanceConcurrencyTest extends FinanceTestCase
         $this->assertTrue($this->fresh($box)->is_active);
     }
 
+    public function test_books_do_not_close_during_a_posting_nor_a_posting_during_a_closing(): void
+    {
+        $box = $this->account();
+        [$first, $second, $third] = array_map(fn () => $this->draft(null, $box, 5), [1, 2, 3]);
+        $post = "update financial_transactions set status = 'posted', transaction_number = $1, posted_at = now(), posted_by_user_id = $2 where id = $3";
+
+        // The closing waits for a posting that has begun, and then counts what is left.
+        $posting = $this->connect();
+        pg_query_params($posting, $post, [1, $this->poster->id, $first]);
+        $closing = $this->startProcess('close-books', '2026-06-12', '2');
+        $this->waitUntilBlocked(1);
+        pg_query($posting, 'commit');
+        $this->assertSame('done', $this->outcome($closing));
+
+        // A posting waits for a closing that has begun, and is then refused, also without the application.
+        $this->withDatabaseTenant($this->tenantA, fn () => DB::table('financial_closings')->insert(['tenant_id' => $this->tenantA->id, 'closed_through' => null, 'reason' => 'x', 'closed_by_user_id' => $this->admin->id]));
+        [$closing, $posting] = [$this->connect(), $this->connect()];
+        pg_query_params($closing, "insert into financial_closings (tenant_id, closed_through, closed_by_user_id) values ($1, '2026-06-12', $2)", [$this->tenantA->id, $this->admin->id]);
+        pg_send_query_params($posting, $post, [2, $this->poster->id, $second]);
+        $this->admin = $this->poster;
+        $process = $this->startProcess('post-transaction', $third, '1');
+        $this->waitUntilBlocked(2);
+        pg_query($closing, 'commit');
+        $this->assertSame('23514', pg_result_error_field(pg_get_result($posting), PGSQL_DIAG_SQLSTATE));
+        pg_close($posting);
+        $this->assertSame('refused', $this->outcome($process));
+        $this->assertSame(500, $this->balance($box));
+    }
+
+    public function test_two_people_cannot_both_close_the_same_days(): void
+    {
+        $gate = $this->connect();
+        pg_query_params($gate, 'select pg_advisory_xact_lock(hashtextextended($1, 0))', ["financial_closing:{$this->tenantA->id}"]);
+        $processes = [$this->startProcess('close-books', '2026-06-12', '0'), $this->startProcess('close-books', '2026-06-12', '0')];
+        $this->waitUntilBlocked(2);
+        pg_query($gate, 'commit');
+        $outcomes = array_map($this->outcome(...), $processes);
+        sort($outcomes);
+        $this->assertSame(['done', 'refused'], $outcomes);
+    }
+
     public function test_a_draft_is_posted_once(): void
     {
         $box = $this->account();

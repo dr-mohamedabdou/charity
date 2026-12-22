@@ -196,6 +196,9 @@ Tenant-defined, for income or for expenses.
 ### `financial_transactions`
 One row per transaction: type (`income`, `expense`, `transfer`, `opening_balance`), status (`draft`, `posted`, `cancelled`), number, date, positive amount, currency, source and/or destination account, category, branch, method, payer or payee, description, reference, recorder and poster. A reversal also has the original it reverses, a kind (`correction`, `refund`) and a reason. A transfer has both accounts in the same row, so one side cannot exist without the other. The view `financial_movements` lists what each posted transaction did to each account.
 
+### `financial_closings`
+The last closed day, reason, person and time. Every closing or reopening adds a row, numbered per tenant, and the latest counts. Nothing is posted on or before the last closed day.
+
 These are operational account movements, **not double-entry journal lines**. Posted transactions are immutable; corrections use reversals. There are no separate tables for lines or expenses. Uploaded evidence will be managed through `documents`.
 
 ## 11. Documents and audit

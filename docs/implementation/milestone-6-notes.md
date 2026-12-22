@@ -35,7 +35,7 @@ are not started until closing is built and tested, because they depend on it:
 Closing also changes what 6B built: nothing can be posted with a date in closed books, and a correction of a transaction in
 closed books is dated on the first open day instead of the original's date.
 
-Until then, any past day can still change. This is one of the reasons why finance is not ready for real money.
+**Status:** closing is built and tested as the first step of 6C, on its own. The rest of 6C has not been started.
 
 ## Choices made while building
 
@@ -51,4 +51,8 @@ Until then, any past day can still change. This is one of the reasons why financ
 - Recording a transfer needs access to both accounts. A cashier who only reaches their own cashbox cannot record handing
   money to the main account; someone who reaches both does.
 - A reversal's reason is shown only with `financial_transactions.view_sensitive`, because it can name people.
+- Closing with drafts in the period is possible, but only by confirming how many there are. Refusing it altogether would
+  let one forgotten draft in one branch hold up the whole organization.
+- Today cannot be closed. Otherwise a correction would have no open day.
+- One permission covers closing and opening again, as approved.
 - What an account manager typed as an account number is shortened in the account's history as well.

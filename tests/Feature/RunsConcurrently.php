@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use Error;
 use Illuminate\Support\Facades\DB;
 use PgSql\Connection;
 use Symfony\Component\Process\Process;
@@ -22,6 +23,9 @@ trait RunsConcurrently
         return $process;
     }
 
+    /** @var list<Connection> */
+    private array $connections = [];
+
     private function outcome(Process $process): string
     {
         $process->wait();
@@ -37,6 +41,7 @@ trait RunsConcurrently
             "host='%s' port='%s' dbname='%s' user='%s' password='%s'",
             ...array_map(fn (string $key) => addcslashes((string) $config[$key], "\\'"), ['host', 'port', 'database', 'username', 'password']),
         ), PGSQL_CONNECT_FORCE_NEW);
+        $this->connections[] = $connection;
         pg_query($connection, 'begin');
         pg_query_params($connection, "select set_config('app.current_tenant_id', $1, true)", [$this->tenantA->id]);
 
@@ -53,6 +58,15 @@ trait RunsConcurrently
             }
 
             usleep(100_000);
+        }
+
+        // An open transaction would block the clean-up, and with it every later test.
+        foreach ($this->connections as $connection) {
+            try {
+                pg_close($connection);
+            } catch (Error) {
+                // Closed by the test.
+            }
         }
 
         $this->fail('The sessions never waited for each other.');

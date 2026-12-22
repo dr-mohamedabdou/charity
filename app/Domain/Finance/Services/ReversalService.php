@@ -3,11 +3,13 @@
 namespace App\Domain\Finance\Services;
 
 use App\Domain\Finance\Models\FinancialAccount;
+use App\Domain\Finance\Models\FinancialClosing;
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\ReversalKind;
 use App\Domain\Finance\TransactionStatus;
 use App\Domain\Finance\TransactionType;
 use App\Domain\Identity\Models\User;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
@@ -36,7 +38,7 @@ class ReversalService extends FinanceService
                 'reason' => ['required', 'string', 'max:2000'],
                 'description' => ['nullable', 'string', 'max:500'],
                 'reference' => ['nullable', 'string', 'max:100'],
-                // A correction has the date and account of the original.
+                // A correction has the account of the original, and its date if the books are still open.
                 'transaction_date' => $isRefund ? ['required', ...$this->dateRules(), "after_or_equal:{$original->transaction_date->toDateString()}"] : ['prohibited'],
                 'account_id' => $isRefund ? ['nullable', 'uuid'] : ['prohibited'],
             ])->validate();
@@ -62,7 +64,7 @@ class ReversalService extends FinanceService
             $reversal->forceFill([
                 ...$original->only('type', 'amount', 'currency', 'category_id', 'branch_id'),
                 'source_account_id' => $source, 'destination_account_id' => $destination,
-                'transaction_date' => $data['transaction_date'] ?? $original->transaction_date,
+                'transaction_date' => $data['transaction_date'] ?? $this->correctionDate($original),
                 'description' => $data['description'] ?? null, 'reference' => $data['reference'] ?? null,
                 'reverses_transaction_id' => $original->id, 'reversal_kind' => $data['kind'], 'reversal_reason' => $data['reason'],
                 'client_reference' => $this->clientReference($attributes), 'recorded_by_user_id' => $actor->id,
@@ -71,5 +73,14 @@ class ReversalService extends FinanceService
 
             return $reversal->refresh();
         }, 'client_reference', self::ALREADY_SAVED);
+    }
+
+    /** The original's date, or the first open day if that is closed by now. */
+    private function correctionDate(FinancialTransaction $original): string
+    {
+        $date = $original->transaction_date->toDateString();
+        $closed = FinancialClosing::closedThrough();
+
+        return $closed !== null && $date <= $closed ? Date::parse($closed)->addDay()->toDateString() : $date;
     }
 }

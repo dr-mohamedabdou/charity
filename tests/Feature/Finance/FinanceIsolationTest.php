@@ -4,6 +4,8 @@ namespace Tests\Feature\Finance;
 
 use App\Domain\Tenancy\Models\Tenant;
 use Closure;
+use DateTimeImmutable;
+use DateTimeZone;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -12,7 +14,7 @@ class FinanceIsolationTest extends FinanceTestCase
 {
     private const CHECK = '23514';
 
-    private const TABLES = ['financial_accounts', 'financial_account_assignments', 'financial_account_events', 'financial_categories', 'financial_transactions'];
+    private const TABLES = ['financial_accounts', 'financial_account_assignments', 'financial_account_events', 'financial_categories', 'financial_closings', 'financial_transactions'];
 
     /** Rows of tenants A and B by table. */
     private array $a;
@@ -70,6 +72,7 @@ class FinanceIsolationTest extends FinanceTestCase
             'financial_account_assignments' => ['financial_account_id > financial_accounts', 'user_id > users', 'assigned_by_user_id > users', 'ended_by_user_id > users'],
             'financial_account_events' => ['financial_account_id > financial_accounts', 'actor_user_id > users'],
             'financial_categories' => [],
+            'financial_closings' => ['closed_by_user_id > users'],
             'financial_transactions' => ['source_account_id, currency > financial_accounts', 'destination_account_id, currency > financial_accounts', 'category_id, type > financial_categories',
                 'reverses_transaction_id, type, amount, currency > financial_transactions', 'branch_id > branches', 'recorded_by_user_id > users', 'posted_by_user_id > users', 'cancelled_by_user_id > users'],
         ] as $table => $keys) {
@@ -155,7 +158,7 @@ class FinanceIsolationTest extends FinanceTestCase
             ->where('table_name', 'like', 'financial%')->whereIn('privilege_type', ['DELETE', 'TRUNCATE'])->pluck('table_name')->all());
 
         foreach ([['financial_transactions', 'status', 'posted'], ['financial_transactions', 'transaction_number', 9], ['financial_transactions', 'posted_by_user_id', $this->poster->id],
-            ['financial_transactions', 'created_at', '2020-01-01'], ['financial_account_events', 'created_at', '2020-01-01'], ['financial_account_assignments', 'ended_at', '2020-01-01']] as [$table, $column, $value]) {
+            ['financial_transactions', 'created_at', '2020-01-01'], ['financial_account_events', 'created_at', '2020-01-01'], ['financial_closings', 'created_at', '2020-01-01'], ['financial_closings', 'number', 9], ['financial_account_assignments', 'ended_at', '2020-01-01']] as [$table, $column, $value]) {
             $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, $this->insert($table, [...$this->a[$table], $column => $value]));
         }
 
@@ -245,6 +248,43 @@ class FinanceIsolationTest extends FinanceTestCase
         $this->assertSqlState(self::CHECK, fn () => $this->draft($box, $other, 5, ['reverses_transaction_id' => $back, 'reversal_kind' => 'correction', 'reversal_reason' => 'x']));
     }
 
+    public function test_closings_are_checked_and_apply_whoever_posts(): void
+    {
+        $close = fn (?string $through, ?string $reason = null) => $this->insert('financial_closings', ['tenant_id' => $this->tenantA->id, 'closed_through' => $through, 'reason' => $reason, 'closed_by_user_id' => $this->admin->id]);
+
+        // The day is the organization's. At any moment, one of these two has another date than UTC.
+        foreach (['Pacific/Kiritimati', 'Etc/GMT+12'] as $timezone) {
+            $this->owner()->table('tenants')->where('id', $this->tenantA->id)->update(['timezone' => $timezone]);
+            $today = new DateTimeImmutable('today', new DateTimeZone($timezone));
+            $this->assertSqlState(self::CHECK, $close($today->format('Y-m-d')));
+            $close($today->modify('-1 day')->format('Y-m-d'))();
+            $close('2026-01-31', 'x')();
+        }
+
+        foreach ([['2026-01-31', null], ['2026-01-30', null], [null, null], ['infinity', null]] as [$through, $reason]) {
+            $this->assertSqlState(self::CHECK, $close($through, $reason));
+        }
+
+        $box = $this->account('C');
+        [$closed, $open] = [$this->draft(null, $box, 5, ['transaction_date' => '2026-06-12']), $this->draft(null, $box, 5, ['transaction_date' => '2026-06-13'])];
+        $close('2026-06-12')();
+        $this->assertSqlState(self::CHECK, fn () => $this->postDirectly($closed));
+        // Nor can this be postponed.
+        $this->assertSqlState(self::CHECK, $this->inA(function () use ($closed) {
+            DB::statement('set constraints all deferred');
+            DB::table('financial_transactions')->where('id', $closed)->update(['status' => 'posted', 'transaction_number' => 50, 'posted_at' => now(), 'posted_by_user_id' => $this->poster->id]);
+        }));
+        $this->postDirectly($open);
+        $close('2026-06-11', 'x')();
+        $this->postDirectly($closed);
+        $close('2026-06-12')();
+        $close(null, 'x')();
+        $this->assertSqlState(self::CHECK, $close(null, 'x'));
+        $this->inA(fn () => $this->assertSame(range(1, 9), DB::table('financial_closings')->orderBy('number')->pluck('number')->all()))();
+        // Books of other organizations are not affected.
+        $this->withDatabaseTenant($this->tenantB, fn () => $this->assertSame(['2026-01-31'], DB::table('financial_closings')->pluck('closed_through')->all()));
+    }
+
     public function test_reversals_cannot_be_lost_by_rolling_back(): void
     {
         [$box, $other] = [$this->account('R1'), $this->account('R2')];
@@ -306,8 +346,8 @@ class FinanceIsolationTest extends FinanceTestCase
     public function test_the_functions_and_the_view_use_the_rights_of_the_caller(): void
     {
         $functions = DB::select("select proname, prosecdef, array_to_string(proconfig, ',') as settings from pg_proc
-            where proname in ('prepare_financial_transaction', 'check_financial_posting', 'check_financial_account_end') order by proname");
-        $this->assertCount(3, $functions);
+            where proname in ('prepare_financial_transaction', 'check_financial_posting', 'check_financial_account_end', 'check_financial_closing', 'check_books_are_open') order by proname");
+        $this->assertCount(5, $functions);
         $this->assertSame('{security_invoker=true}', DB::table('pg_class')->where('relname', 'financial_movements')->value('reloptions'));
         foreach ($functions as $function) {
             $this->assertSame([false, 'search_path=public, pg_temp'], [$function->prosecdef, $function->settings], $function->proname);
@@ -328,6 +368,7 @@ class FinanceIsolationTest extends FinanceTestCase
             $add('financial_account_assignments', ['financial_account_id' => $account, 'user_id' => $user, 'is_custodian' => true, 'assigned_by_user_id' => $user]);
             $add('financial_account_events', ['financial_account_id' => $account, 'event' => 'created', 'actor_user_id' => $user]);
             $category = $add('financial_categories', ['code' => 'FIXED', 'name' => 'n', 'direction' => 'income']);
+            $add('financial_closings', ['closed_through' => '2026-01-31', 'closed_by_user_id' => $user]);
             $transaction = $add('financial_transactions', ['type' => 'income', 'transaction_date' => '2026-06-10', 'amount' => 5, 'currency' => 'EGP', 'source_account_id' => null,
                 'destination_account_id' => $account, 'category_id' => $category, 'client_reference' => (string) Str::uuid(), 'recorded_by_user_id' => $user]);
             // Income may be posted by whoever received it.

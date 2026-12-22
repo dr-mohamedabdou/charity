@@ -91,7 +91,7 @@ Do not start Milestone 2 until Milestone 1 passes its acceptance tests.
 **Phase 3:** `families`, `beneficiaries`, `family_members`, `beneficiary_contacts`  
 **Phase 4:** `assessment_criteria`, `social_assessments`, `assessment_values`, `beneficiary_classifications`, `beneficiary_classification_assignments`, `eligibility_history`  
 **Phase 5:** `approval_workflows`, `approval_workflow_versions`, `approval_workflow_steps`, `assistance_requests`, `assistance_request_revisions`, `assistance_request_items`, `approval_requests`, `approval_actions`, `approval_action_items`, `assistance_approved_items`, `assistance_allocations`, `assistance_allocation_releases`, `assistance_request_closures`, `assistance_request_editors`, `assistance_distributions`, `assistance_distribution_items` (`assistance_types` came with phase 4)  
-**Phase 6:** `financial_accounts`, `financial_account_assignments`, `financial_account_events`, `financial_categories`, `financial_transactions`; postponed: `donors`, `donations`, `donation_allocations`, `donation_receipts`  
+**Phase 6:** `financial_accounts`, `financial_account_assignments`, `financial_account_events`, `financial_categories`, `financial_transactions`, `financial_closings`; postponed: `donors`, `donations`, `donation_allocations`, `donation_receipts`  
 **Phase 7:** `documents`, `document_links`, `audit_logs`, import staging/batch tables.
 
 ## 7. Milestone 1 — database foundation and tenant isolation

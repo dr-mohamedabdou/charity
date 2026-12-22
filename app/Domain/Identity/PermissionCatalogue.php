@@ -70,6 +70,7 @@ final class PermissionCatalogue
         'financial_transactions.post' => 'Post or cancel transactions that others recorded',
         'financial_transactions.reverse' => 'Record reversals of posted transactions',
         'financial_transfers.record' => 'Record transfers between one\'s accounts',
+        'financial_periods.close' => 'Close the books through a date, and open them again',
 
         // Reserved for later milestones; nothing checks this yet.
         'reports.view' => 'View reports',

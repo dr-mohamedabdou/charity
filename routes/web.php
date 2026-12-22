@@ -10,6 +10,7 @@ use App\Http\Controllers\Beneficiaries\FamilyController;
 use App\Http\Controllers\Beneficiaries\FamilyMembershipController;
 use App\Http\Controllers\Finance\FinancialAccountController;
 use App\Http\Controllers\Finance\FinancialCategoryController;
+use App\Http\Controllers\Finance\FinancialClosingController;
 use App\Http\Controllers\Finance\FinancialTransactionController;
 use App\Http\Controllers\SocialAssessment\ClassificationAssignmentController;
 use App\Http\Controllers\SocialAssessment\DefinitionController;
@@ -163,6 +164,11 @@ Route::middleware('tenant')->group(function () {
             Route::post('/{transaction}/post', 'post');
             Route::post('/{transaction}/reverse', 'reverse');
             Route::post('/{transaction}/cancel', 'cancel');
+        });
+        Route::controller(FinancialClosingController::class)->prefix('/financial-closings')->group(function () {
+            Route::get('/', 'index');
+            Route::post('/', 'close');
+            Route::post('/reopen', 'reopen');
         });
         Route::post('/financial-transfers', [FinancialTransactionController::class, 'storeTransfer']);
     });

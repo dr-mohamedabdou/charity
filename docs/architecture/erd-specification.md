@@ -489,6 +489,8 @@ erDiagram
   FINANCIAL_ACCOUNTS ||--o{ FINANCIAL_ACCOUNT_ASSIGNMENTS : opened_to
   USERS ||--o{ FINANCIAL_ACCOUNT_ASSIGNMENTS : uses
   FINANCIAL_ACCOUNTS ||--o{ FINANCIAL_ACCOUNT_EVENTS : records
+  TENANTS ||--o{ FINANCIAL_CLOSINGS : closes
+  USERS ||--o{ FINANCIAL_CLOSINGS : decides
   FINANCIAL_ACCOUNTS |o--o{ FINANCIAL_TRANSACTIONS : source
   FINANCIAL_ACCOUNTS |o--o{ FINANCIAL_TRANSACTIONS : destination
   FINANCIAL_CATEGORIES |o--o{ FINANCIAL_TRANSACTIONS : categorizes
@@ -517,6 +519,14 @@ erDiagram
     uuid financial_account_id FK
     string event
     string reason
+  }
+  FINANCIAL_CLOSINGS {
+    uuid id PK
+    uuid tenant_id FK
+    int number
+    date closed_through
+    string reason
+    uuid closed_by_user_id FK
   }
   FINANCIAL_CATEGORIES {
     uuid id PK

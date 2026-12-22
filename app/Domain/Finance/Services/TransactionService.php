@@ -5,6 +5,7 @@ namespace App\Domain\Finance\Services;
 use App\Domain\Assistance\Quantity;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialCategory;
+use App\Domain\Finance\Models\FinancialClosing;
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\PaymentMethod;
 use App\Domain\Finance\TransactionStatus;
@@ -98,6 +99,7 @@ class TransactionService extends FinanceService
                 }
             }
 
+            $this->ensureBooksAreOpen($drafts);
             $accounts->each(fn (FinancialAccount $account) => $this->ensureCanTake($account, $transaction, $reversal));
 
             if ($reversal !== null) {
@@ -229,6 +231,19 @@ class TransactionService extends FinanceService
         $this->ensure($reversal !== null, 'with_reversal_id', 'Choose the draft that reverses the present opening balance of this account.');
 
         return $reversal;
+    }
+
+    /** @param  list<FinancialTransaction>  $drafts */
+    private function ensureBooksAreOpen(array $drafts): void
+    {
+        // Shared with other postings; a closing waits for it. Taken before the number, always in this order.
+        DB::select('select pg_advisory_xact_lock_shared(hashtextextended(?, 0))', [$this->closingLock()]);
+        $closed = FinancialClosing::closedThrough();
+
+        foreach ($drafts as $draft) {
+            $this->ensure($closed === null || $draft->transaction_date->toDateString() > $closed, 'transaction_date',
+                "The books are closed through {$closed}. ".($draft->reverses_transaction_id === null ? 'Change the date.' : 'Cancel this reversal and record it again.'));
+        }
     }
 
     private function ensureCanTake(FinancialAccount $account, FinancialTransaction $transaction, ?FinancialTransaction $reversal): void
