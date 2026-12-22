@@ -38,7 +38,10 @@ class DevelopmentIdentitySeeder extends Seeder
             'families.view', 'beneficiaries.view', 'beneficiary_contacts.view', 'classifications.view', 'eligibility.view',
             'assistance_requests.view', 'assistance_allocations.manage', 'assistance_distributions.view', 'assistance_distributions.record',
         ]],
-        'accountant' => ['Accountant', ['finance.view', 'finance.manage', 'reports.view']],
+        'accountant' => ['Accountant', [
+            'financial_accounts.view', 'financial_accounts.view_balances', 'financial_accounts.manage', 'financial_accounts.oversee',
+            'financial_categories.manage', 'financial_transactions.view', 'financial_transactions.post', 'reports.view',
+        ]],
         'read-only' => ['Read Only', ['branches.view', 'families.view', 'beneficiaries.view', 'assistance_requests.view', 'reports.view']],
     ];
 

@@ -77,7 +77,7 @@ Each domain owns its models, services, policies, and business rules.
 | 3 | Families, beneficiaries, memberships | Individual/family integrity tests pass |
 | 4 | Social assessment and eligibility | Subject XOR and history tests pass |
 | 5 | Assistance and configurable approvals | Versioning/distribution tests pass |
-| 6 | Donors, donations, basic finance | Allocation, receipt, and cash tests pass |
+| 6 | Basic finance (donors, donations and receipts were postponed) | Cash, posting and access tests pass |
 | 7 | Documents, audit, imports, hardening | Privacy, audit, import tests pass |
 
 Do not start Milestone 2 until Milestone 1 passes its acceptance tests.
@@ -91,7 +91,7 @@ Do not start Milestone 2 until Milestone 1 passes its acceptance tests.
 **Phase 3:** `families`, `beneficiaries`, `family_members`, `beneficiary_contacts`  
 **Phase 4:** `assessment_criteria`, `social_assessments`, `assessment_values`, `beneficiary_classifications`, `beneficiary_classification_assignments`, `eligibility_history`  
 **Phase 5:** `approval_workflows`, `approval_workflow_versions`, `approval_workflow_steps`, `assistance_requests`, `assistance_request_revisions`, `assistance_request_items`, `approval_requests`, `approval_actions`, `approval_action_items`, `assistance_approved_items`, `assistance_allocations`, `assistance_allocation_releases`, `assistance_request_closures`, `assistance_request_editors`, `assistance_distributions`, `assistance_distribution_items` (`assistance_types` came with phase 4)  
-**Phase 6:** `donors`, `donations`, `donation_allocations`, `donation_receipts`, `financial_accounts`, `financial_transactions`, `financial_transaction_lines`, `expense_categories`, `expenses`  
+**Phase 6:** `financial_accounts`, `financial_account_assignments`, `financial_account_events`, `financial_categories`, `financial_transactions`; postponed: `donors`, `donations`, `donation_allocations`, `donation_receipts`  
 **Phase 7:** `documents`, `document_links`, `audit_logs`, import staging/batch tables.
 
 ## 7. Milestone 1 — database foundation and tenant isolation
@@ -255,15 +255,13 @@ Each service checks authorization/context, validates invariants, opens a transac
 
 ## 14. Financial posting
 
-For a transfer:
-- At least one outbound and one inbound line.
-- Same currency.
-- Equal inbound and outbound totals.
-- Different accounts.
-- Same tenant for header and lines.
-- Posting and balance effects are atomic.
+One row holds a transaction with its source and/or destination account, so a transfer:
+- has two different accounts of the same tenant and currency;
+- cannot be saved or posted on one side only.
 
-Posted transactions are immutable; use reversal/void processes. Do not claim trial balance, balance sheet, or P&L functionality from the operational cash model.
+Posting locks the accounts, checks the balance and gives the number, all in one database transaction. See [finance.md](../finance.md).
+
+Posted transactions are immutable; use reversals. Do not claim trial balance, balance sheet, or P&L functionality from the operational cash model.
 
 ## 15. Security layers
 

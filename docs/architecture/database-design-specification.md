@@ -182,19 +182,21 @@ Receipt cardinality (one receipt versus multiple reissues) remains an explicit b
 
 ## 10. Basic operational finance
 
+Built in parts; see [finance.md](../finance.md).
+
 ### `financial_accounts`
-Tenant, nullable branch, account code/name, `account_type` (`cashbox`, `bank`, `e_wallet`), currency, opening balance, active status.
+Tenant, nullable branch, code, name, type (`cashbox`, `bank`, `e_wallet`), the organization's currency, bank name and account number, whether it may be overdrawn, active status. No balance is stored; an opening balance is a transaction.
+
+### `financial_account_assignments` and `financial_account_events`
+Who may use an account, now and before, with at most one custodian; and what happened to the account itself.
+
+### `financial_categories`
+Tenant-defined, for income or for expenses.
 
 ### `financial_transactions`
-Tenant/branch, transaction number/type (`receipt`, `payment`, `transfer`, `adjustment`), date, description, status (`draft`, `posted`, `voided`), creator/poster/timestamps.
+One row per transaction: type (`income`, `expense`, `transfer`, `opening_balance`), status (`draft`, `posted`, `cancelled`), number, date, positive amount, currency, source and/or destination account, category, branch, description, reference, recorder and poster. A transfer has both accounts in the same row, so one side cannot exist without the other. The view `financial_movements` lists what each posted transaction did to each account.
 
-### `financial_transaction_lines`
-Tenant, transaction, account, direction (`in`/`out`), positive amount, currency, description.
-
-These are operational account movements, **not double-entry journal lines**. Transfers require equal inbound/outbound totals in the same currency, at least two accounts, and atomic posting. Posted transactions are immutable; corrections use reversal/void processes.
-
-### `expense_categories` and `expenses`
-Tenant-defined categories; expenses have number/date/category/amount/description/status and optional linked financial transaction. Uploaded evidence is managed through `documents` and `document_links`, not an ambiguous `expense_documents` table.
+These are operational account movements, **not double-entry journal lines**. Posted transactions are immutable; corrections use reversals. There are no separate tables for lines or expenses. Uploaded evidence will be managed through `documents`.
 
 ## 11. Documents and audit
 
@@ -256,6 +258,6 @@ When approved, add separate `chart_of_accounts`, `accounting_periods`, `journal_
 
 ## 17. Open decisions
 
-Donation receipt cardinality; in-kind catalogue and stock (requests use a free description and unit); branch visibility for donors and financial accounts; multi-currency rules; sensitive-data retention; future expense approval.
+Donation receipt cardinality; in-kind catalogue and stock (requests use a free description and unit); branch visibility for donors; multi-currency rules; sensitive-data retention.
 
 Decided 2026-12-22: tenants are looked up by subdomain, matched to `tenants.slug`. Custom domains remain open.

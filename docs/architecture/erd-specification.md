@@ -485,47 +485,64 @@ Receipt cardinality remains a business decision. In-kind donations require descr
 ```mermaid
 erDiagram
   TENANTS ||--o{ FINANCIAL_ACCOUNTS : owns
-  FINANCIAL_ACCOUNTS ||--o{ FINANCIAL_TRANSACTION_LINES : moves
-  FINANCIAL_TRANSACTIONS ||--|{ FINANCIAL_TRANSACTION_LINES : contains
-  TENANTS ||--o{ EXPENSE_CATEGORIES : defines
-  EXPENSE_CATEGORIES ||--o{ EXPENSES : categorizes
-  FINANCIAL_TRANSACTIONS ||--o| EXPENSES : pays
+  BRANCHES |o--o{ FINANCIAL_ACCOUNTS : holds
+  FINANCIAL_ACCOUNTS ||--o{ FINANCIAL_ACCOUNT_ASSIGNMENTS : opened_to
+  USERS ||--o{ FINANCIAL_ACCOUNT_ASSIGNMENTS : uses
+  FINANCIAL_ACCOUNTS ||--o{ FINANCIAL_ACCOUNT_EVENTS : records
+  FINANCIAL_ACCOUNTS |o--o{ FINANCIAL_TRANSACTIONS : source
+  FINANCIAL_ACCOUNTS |o--o{ FINANCIAL_TRANSACTIONS : destination
+  FINANCIAL_CATEGORIES |o--o{ FINANCIAL_TRANSACTIONS : categorizes
   FINANCIAL_ACCOUNTS {
     uuid id PK
     uuid tenant_id FK
     uuid branch_id FK
-    string account_type
+    string code
+    string type
     string currency
+    boolean allows_overdraft
+    boolean is_active
+  }
+  FINANCIAL_ACCOUNT_ASSIGNMENTS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid financial_account_id FK
+    uuid user_id FK
+    boolean is_custodian
+    timestamp ended_at
+  }
+  FINANCIAL_ACCOUNT_EVENTS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid financial_account_id FK
+    string event
+    string reason
+  }
+  FINANCIAL_CATEGORIES {
+    uuid id PK
+    uuid tenant_id FK
+    string code
+    string direction
   }
   FINANCIAL_TRANSACTIONS {
     uuid id PK
     uuid tenant_id FK
-    string transaction_type
+    string type
     string status
-  }
-  FINANCIAL_TRANSACTION_LINES {
-    uuid id PK
-    uuid tenant_id FK
-    uuid financial_transaction_id FK
-    uuid financial_account_id FK
-    string direction
+    int transaction_number
+    date transaction_date
     decimal amount
-  }
-  EXPENSE_CATEGORIES {
-    uuid id PK
-    uuid tenant_id FK
-    string name
-  }
-  EXPENSES {
-    uuid id PK
-    uuid tenant_id FK
+    string currency
+    uuid source_account_id FK
+    uuid destination_account_id FK
     uuid category_id FK
-    uuid financial_transaction_id FK
-    decimal amount
+    uuid branch_id FK
+    int version
+    uuid recorded_by_user_id FK
+    uuid posted_by_user_id FK
   }
 ```
 
-Transaction lines are operational movements. Transfers must have equal in/out totals in the same currency. This is not a general ledger.
+A transfer has both accounts in one row. Balances are the sum of posted transactions and are not stored. This is not a general ledger.
 
 ## 10. Documents and audit
 

@@ -58,9 +58,15 @@ final class PermissionCatalogue
         'assistance_distributions.record' => 'Record deliveries',
         'assistance_distributions.reverse' => 'Reverse deliveries that were recorded wrongly',
 
-        // Reserved for later milestones; nothing checks these yet.
-        'finance.view' => 'View finance records',
-        'finance.manage' => 'Manage finance records',
+        'financial_accounts.view' => 'View one\'s cashboxes and bank accounts, without balances',
+        'financial_accounts.view_balances' => 'View the balances of one\'s accounts',
+        'financial_accounts.manage' => 'Manage accounts, who may use them, and opening balances',
+        'financial_accounts.oversee' => 'Reach every account in one\'s branches without being assigned to it',
+        'financial_categories.manage' => 'Manage categories of income and expenses',
+        'financial_transactions.view' => 'View the transactions of one\'s accounts',
+        'financial_transactions.post' => 'Post or cancel transactions that others recorded',
+
+        // Reserved for later milestones; nothing checks this yet.
         'reports.view' => 'View reports',
     ];
 }

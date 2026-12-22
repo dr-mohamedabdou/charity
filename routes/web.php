@@ -8,6 +8,9 @@ use App\Http\Controllers\Beneficiaries\BeneficiaryContactController;
 use App\Http\Controllers\Beneficiaries\BeneficiaryController;
 use App\Http\Controllers\Beneficiaries\FamilyController;
 use App\Http\Controllers\Beneficiaries\FamilyMembershipController;
+use App\Http\Controllers\Finance\FinancialAccountController;
+use App\Http\Controllers\Finance\FinancialCategoryController;
+use App\Http\Controllers\Finance\FinancialTransactionController;
 use App\Http\Controllers\SocialAssessment\ClassificationAssignmentController;
 use App\Http\Controllers\SocialAssessment\DefinitionController;
 use App\Http\Controllers\SocialAssessment\EligibilityController;
@@ -129,6 +132,35 @@ Route::middleware('tenant')->group(function () {
             Route::get('/assistance-requests/{assistanceRequest}/distributions', 'distributions')->middleware('can:assistance_distributions.view,assistanceRequest');
             Route::post('/assistance-requests/{assistanceRequest}/distributions', 'deliver');
             Route::post('/assistance-distributions/{distribution}/reverse', 'reverse');
+        });
+
+        // Access to an account needs an assignment as well; see FinancialAccount.
+        Route::controller(FinancialAccountController::class)->group(function () {
+            Route::get('/financial-accounts', 'index')->middleware('can:financial_accounts.view');
+            Route::post('/financial-accounts', 'store');
+            Route::get('/financial-accounts/{account}', 'show')->middleware('can:financial_accounts.view,account');
+            Route::patch('/financial-accounts/{account}', 'update');
+            Route::post('/financial-accounts/{account}/deactivate', 'deactivate');
+            Route::post('/financial-accounts/{account}/reactivate', 'reactivate');
+            Route::get('/financial-accounts/{account}/events', 'events')->middleware('can:financial_accounts.manage,account');
+            Route::get('/financial-accounts/{account}/assignments', 'assignments')->middleware('can:financial_accounts.manage,account');
+            Route::post('/financial-accounts/{account}/assignments', 'assign');
+            Route::post('/financial-accounts/{account}/opening-balance', 'openingBalance');
+            Route::post('/financial-account-assignments/{assignment}/end', 'endAssignment');
+        });
+
+        Route::controller(FinancialCategoryController::class)->prefix('/financial-categories')->group(function () {
+            Route::get('/', 'index');
+            Route::post('/', 'store');
+            Route::patch('/{category}', 'update');
+        });
+
+        Route::controller(FinancialTransactionController::class)->prefix('/financial-transactions')->group(function () {
+            Route::get('/', 'index')->middleware('can:financial_transactions.view');
+            Route::get('/{transaction}', 'show')->middleware('can:financial_transactions.view');
+            Route::patch('/{transaction}', 'update');
+            Route::post('/{transaction}/post', 'post');
+            Route::post('/{transaction}/cancel', 'cancel');
         });
     });
 });

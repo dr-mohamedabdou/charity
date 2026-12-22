@@ -206,8 +206,8 @@ separate PHP processes.
 
 ## Preparing for finance
 
-Milestone 6 adds accounts and donations. Money deliveries recorded before then have no account behind them. Milestone 6
-must set a cut-off date, and treat earlier deliveries as part of the opening balances instead of posting them again.
+Accounts exist since part 6A of Milestone 6 ([finance.md](finance.md)); payments come with part 6C. Money deliveries recorded before then have no account behind them. Milestone 6
+will set a cut-off date, and treat earlier deliveries as part of the opening balances instead of posting them again.
 
 | Stage | For finance |
 |---|---|
@@ -216,5 +216,5 @@ must set a cut-off date, and treat earlier deliveries as part of the opening bal
 | Delivery of `kind` `money` | The only thing that posts a payment |
 | Reversal | Posts the opposite |
 
-Still to be designed there: linking allocations to a source of funds, telling a recording mistake from money that was
-returned, and deliveries dated in a closed period.
+How recording mistakes, returned money and closed periods are treated is decided in the
+[Milestone 6 notes](implementation/milestone-6-notes.md).
