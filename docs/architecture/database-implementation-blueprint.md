@@ -342,4 +342,4 @@ A milestone is complete when migrations apply cleanly, models match schema, poli
 
 ## 21. Open decisions
 
-Tenant resolution/custom-domain verification; transaction boundaries for HTTP, jobs, and streaming responses; receipt cardinality; family membership overlap; in-kind units/catalog; branch visibility for donors/finance; expense approvals; sensitive-data retention; storage/backup/scanning; timing of full accounting.
+Tenant resolution/custom-domain verification; transaction boundaries for HTTP, jobs, and streaming responses; receipt cardinality; in-kind units/catalog; branch visibility for donors/finance; expense approvals; sensitive-data retention; storage/backup/scanning; timing of full accounting.

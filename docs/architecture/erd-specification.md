@@ -161,7 +161,7 @@ erDiagram
   }
 ```
 
-Families have many membership records; beneficiaries may have historical memberships. Prevent overlapping active memberships unless a documented exception is required.
+Families have many membership records; beneficiaries may have historical memberships. Memberships of one beneficiary must never overlap in time, and are never deleted; see the membership rule in the database design specification.
 
 ## 6. Social assessment and eligibility
 
@@ -435,4 +435,4 @@ Apply the pattern to family, beneficiary, assistance, donation, account, and doc
 
 ERD cardinalities do not replace checks, unique constraints, composite FKs, or service-level transactional invariants. RLS protects tenant boundaries but does not replace branch authorization.
 
-Open decisions: receipt cardinality/reissue rules; overlapping active family memberships; expense approvals; in-kind item/unit conventions; branch visibility for donors and finance; whether allocation targets need dedicated funds/program tables.
+Open decisions: receipt cardinality/reissue rules; expense approvals; in-kind item/unit conventions; branch visibility for donors and finance; whether allocation targets need dedicated funds/program tables.

@@ -83,7 +83,17 @@ For MVP, a user belongs to one tenant. Authorization requires authentication, tr
 `id`, `tenant_id`, `beneficiary_code`, `full_name`, optional national ID/date of birth/gender/marital status/phone/occupation/income, protected health notes, status, timestamps. Collect only necessary personal data; mask sensitive identifiers and restrict access.
 
 ### `family_members`
-`id`, `tenant_id`, `family_id`, `beneficiary_id`, relationship, `valid_from`, nullable `valid_to`, `is_head`. Preserve membership history. Prevent overlapping active memberships unless an explicit business exception is approved.
+`id`, `tenant_id`, `family_id`, `beneficiary_id`, relationship, `valid_from`, nullable `valid_to`, `is_head`.
+
+**Membership rule** (approved 2026-12-22, to be implemented in Milestone 3):
+
+1. A beneficiary has at most one active family membership at any time.
+2. A beneficiary can move to another family once the previous membership has ended.
+3. Past memberships are kept, with their start and end dates, and never deleted.
+4. A beneficiary may belong to no family, as an independent beneficiary.
+5. The rule applies within a tenant, and tenant isolation is preserved.
+
+PostgreSQL must enforce the rule, not only the application. Proposed: an exclusion constraint on `tenant_id`, `beneficiary_id` and the membership period (needs the `btree_gist` extension; to be verified), and no `DELETE` privilege for the application role.
 
 ### `beneficiary_contacts`
 Additional contact methods with type, value, and preferred flag.
@@ -206,6 +216,6 @@ When approved, add separate `chart_of_accounts`, `accounting_periods`, `journal_
 
 ## 17. Open decisions
 
-Donation receipt cardinality; multiple active family memberships; in-kind unit/catalog design; branch visibility for donors and financial accounts; multi-currency rules; sensitive-data retention; future expense approval.
+Donation receipt cardinality; in-kind unit/catalog design; branch visibility for donors and financial accounts; multi-currency rules; sensitive-data retention; future expense approval.
 
 Decided 2026-12-22: tenants are looked up by subdomain, matched to `tenants.slug`. Custom domains remain open.
