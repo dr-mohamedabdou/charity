@@ -3,6 +3,7 @@
 namespace App\Domain\Finance\Services;
 
 use App\Domain\Finance\Models\FinancialClosing;
+use App\Domain\Finance\Models\FinancialSetup;
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\TransactionStatus;
 use App\Domain\Identity\Models\User;
@@ -32,10 +33,7 @@ class ClosingService extends FinanceService
                 'closed_through' => ['required', 'date_format:Y-m-d', 'after:1900-01-01', "before:{$this->today()}", ...($present === null ? [] : ["after:{$present}"])],
             ])->validate()['closed_through'];
 
-            // Drafts can no longer be posted with these dates, so nobody closes without knowing of them.
-            $drafts = FinancialTransaction::where('status', TransactionStatus::Draft)->where('transaction_date', '<=', $through)->count();
-            $known = Validator::make($attributes, ['pending_drafts' => ['nullable', 'integer']])->validate()['pending_drafts'] ?? 0;
-            $this->ensure((int) $known === $drafts, 'pending_drafts', "Drafts dated in this period: {$drafts}. Have them posted or cancelled first, or confirm this number to close anyway.");
+            $this->ensureDraftsAreKnown($attributes, $through);
 
             return ['closed_through' => $through];
         });
@@ -46,9 +44,11 @@ class ClosingService extends FinanceService
     {
         return $this->change($actor, 'reopened', function (?string $present) use ($attributes) {
             $this->ensure($present !== null, 'closed_through', 'The books are not closed.');
+            $earliest = FinancialSetup::first()?->lastDayBefore();
 
             return Validator::make($attributes, [
-                'closed_through' => ['present', 'nullable', 'date_format:Y-m-d', 'after:1900-01-01', "before:{$present}"],
+                // The days before the start of finance stay closed.
+                'closed_through' => ['present', $earliest === null ? 'nullable' : 'required', 'date_format:Y-m-d', 'after_or_equal:'.($earliest ?? '1900-01-02'), "before:{$present}"],
                 'reason' => ['required', 'string', 'max:2000'],
             ])->validate();
         });
@@ -60,18 +60,37 @@ class ClosingService extends FinanceService
         $this->authorize($actor);
 
         return $this->transaction(function () use ($actor, $event, $fields) {
-            // The same lock as PostgreSQL takes, but before looking at what is closed now.
-            DB::select('select pg_advisory_xact_lock(hashtextextended(?, 0))', [$this->closingLock()]);
-            $closing = new FinancialClosing;
-            $closing->forceFill([...$fields(FinancialClosing::closedThrough()), 'closed_by_user_id' => $actor->id])->save();
-            $this->log("financial_closing.{$event}", $actor, $closing->id);
+            $this->lockClosing();
 
-            return $closing->refresh();
+            return $this->save($actor, $event, $fields(FinancialClosing::closedThrough()));
         }, 'closed_through', 'The books were closed or opened by someone else. Reload and try again.');
     }
 
+    /** The same lock as PostgreSQL takes, but before looking at what is there now. */
+    protected function lockClosing(): void
+    {
+        DB::select('select pg_advisory_xact_lock(hashtextextended(?, 0))', [$this->closingLock()]);
+    }
+
+    protected function save(User $actor, string $event, array $fields): FinancialClosing
+    {
+        $closing = new FinancialClosing;
+        $closing->forceFill([...$fields, 'closed_by_user_id' => $actor->id])->save();
+        $this->log("financial_closing.{$event}", $actor, $closing->id);
+
+        return $closing->refresh();
+    }
+
+    /** Drafts can no longer be posted with these dates, so nobody closes without knowing of them. */
+    protected function ensureDraftsAreKnown(array $attributes, string $through): void
+    {
+        $drafts = FinancialTransaction::where('status', TransactionStatus::Draft)->where('transaction_date', '<=', $through)->count();
+        $known = Validator::make($attributes, ['pending_drafts' => ['nullable', 'integer']])->validate()['pending_drafts'] ?? 0;
+        $this->ensure((int) $known === $drafts, 'pending_drafts', "Drafts dated in this period: {$drafts}. Have them posted or cancelled first, or confirm this number to close anyway.");
+    }
+
     /** Closing affects every branch, so it needs organization-wide access as well. */
-    private function authorize(User $actor): void
+    protected function authorize(User $actor): void
     {
         Gate::forUser($actor)->authorize(self::CLOSE, (new FinancialClosing)->forceFill(['tenant_id' => $this->context->id()]));
     }

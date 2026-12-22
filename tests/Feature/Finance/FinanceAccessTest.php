@@ -249,6 +249,8 @@ class FinanceAccessTest extends FinanceTestCase
             [[...$view, 'financial_categories.manage', 'financial_transactions.record_income', 'financial_transactions.record_expense'], 'GET', '/financial-categories', []],
             [['financial_categories.manage'], 'POST', '/financial-categories', ['code' => 'x', 'name' => 'x', 'direction' => 'income']],
             [['financial_categories.manage'], 'PATCH', "/financial-categories/{$category->id}", ['name' => 'x']],
+            [['financial_periods.close'], 'GET', '/financial-setup', []],
+            [['financial_periods.close'], 'POST', '/financial-setup', ['starts_on' => '2026-06-01']],
             [['financial_periods.close'], 'GET', '/financial-closings', []],
             [['financial_periods.close'], 'POST', '/financial-closings', ['closed_through' => '2026-01-31']],
             [['financial_periods.close'], 'POST', '/financial-closings/reopen', ['closed_through' => null, 'reason' => 'x']],
