@@ -24,9 +24,9 @@ Permissions and branches are independent. A permission says *what* a user may do
 | false | Some | Only those branches |
 | false | None | **Nothing** |
 
-Records about a family or beneficiary, such as assessments, follow the branch that person or family is in
+Records about a family or beneficiary, such as assessments and assistance requests, follow the branch that person or family is in
 **now**, not the branch where they were made. Changing something defined for the whole organization, such as
-assessment criteria or classifications, needs organization-wide access as well as the permission.
+assessment criteria, classifications or approval workflows, needs organization-wide access as well as the permission.
 
 Organization-wide access is a flag on the user that someone has to set. It is not part of any role and is
 never inferred from an empty list. It gives reach, not permission.
@@ -77,6 +77,8 @@ them yet.
   themselves out.
 - **Roles can only be changed by someone with organization-wide access**, because they affect every branch.
 - **System roles cannot be changed** through the application at all.
+- **A role used in an approval workflow cannot be deleted**, only deactivated. Deciding a step needs the step's role as
+  well as the permission; see [assistance.md](assistance.md#approval-workflows).
 - A user without any branch can be managed only by someone with organization-wide access.
 
 ## Known limits

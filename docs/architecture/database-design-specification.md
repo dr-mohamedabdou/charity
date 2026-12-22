@@ -135,22 +135,37 @@ Implemented in Milestone 4 (design approved 2026-12-22). Rules and routes are in
 
 ## 7. Assistance
 
+Implemented in Milestone 5 (design approved 2026-12-22). Rules and routes are in [assistance.md](../assistance.md). All tables have `tenant_id`, and `branch_id` where noted is set by a trigger from the subject.
+
 ### `assistance_types`
-Tenant-configurable: `code`, `name`, `description`, `applies_to` (`family`, `individual`, `both`), `is_active`. Added in Milestone 4, because eligibility refers to it. The assessment requirement is left for Milestone 5.
+Tenant-configurable: `code`, `name`, `description`, `applies_to` (`family`, `individual`, `both`), `is_active`, `requires_eligibility`, `requires_assessment`. Added in Milestone 4, because eligibility refers to it.
 
 ### `assistance_requests`
-Tenant/branch, assistance type, exactly one family or beneficiary subject, requested amount/quantity, date, status, priority, notes, creator, timestamps. Validate subject type against assistance type.
+Subject, `branch_id`, `assistance_type_id`, `assistance_type_name` as it was, `request_number` (per tenant, given at submission), `priority`, `status`, `created_by_user_id`.
+
+- `assistance_request_revisions`: what was asked at each submission: `revision_number`, `reason`, `notes`, `eligibility_decision_id`, `submitted_at`, `submitted_by_user_id`. Fixed once submitted. Repeats the subject and type so that foreign keys can prove that the eligibility decision fits.
+- `assistance_request_items`: `line_number`, `kind` (`money`, `in_kind`), `description`, `quantity numeric(14,2)`, `unit` (the currency code for money), `estimated_unit_value`.
+- `assistance_request_closures`: `reason`, `closed_by_user_id` and time of each closing. Never changed.
+- `assistance_approved_items`: `requested_quantity`, `approved_quantity` and `allocated_quantity` of each item of the approved revision.
+
+### `assistance_allocations`
+Part of an approved item set aside: `branch_id`, `quantity`, `delivered_quantity`, `released_quantity`, `planned_on`, `funding_note`, `client_reference`, `allocated_by_user_id`. `assistance_allocation_releases` holds the quantity, reason and person of each release, and is never changed.
 
 ### `assistance_distributions`
-Request reference, date, amount/quantity, delivery method, recipient acknowledgement, status, creator. Multiple partial distributions may be allowed; enforce cumulative limits transactionally.
+One handover, of money or in kind (`kind`): `branch_id`, `distributed_on`, `delivery_method`, `payment_reference`, recipient (a beneficiary, or a name and relationship), `acknowledgement`, `notes`, `client_reference`, recorder, and reversal details. `assistance_distribution_items` holds the quantity taken from each allocation.
+
+**Quantity rule:** delivered ≤ allocated ≤ approved ≤ requested, for every item. Triggers keep the totals, which the runtime role cannot write, and check constraints refuse any excess.
+
+**Changes from the first design:** amounts moved to items, so that one request can hold money and goods; revisions keep what was asked before a return; allocation is separate from distribution; and a distribution is reversed instead of having a status.
 
 ## 8. Configurable approvals
 
-- `approval_workflows`: logical tenant workflow, optionally associated with assistance type.
-- `approval_workflow_versions`: immutable published versions.
-- `approval_workflow_steps`: ordered steps belonging to a version.
-- `approval_requests`: workflow instance linked to business request and exact version.
-- `approval_actions`: actor, action, comment, timestamp.
+- `approval_workflows`: logical tenant workflow, for one assistance type or, without one, the default. One active workflow for each.
+- `approval_workflow_versions`: `version`, `published_at`, `published_by_user_id`. A draft until published, then immutable.
+- `approval_workflow_steps`: `step_order`, `name` and `role_id`, belonging to a version.
+- `approval_requests`: one round of approval, for one revision and one exact version: `current_step_id`, `status`, `submitted_by_user_id`, `finished_at`.
+- `approval_actions`: step, actor, `action` (`approve`, `reject`, `return`), comment, timestamp. Never changed. The actor cannot be the submitter, or act twice in a round.
+- `approval_action_items`: quantities an approver lowered.
 
 Editing a workflow creates a new published version; running requests remain bound to their original version. MVP approval scope is assistance requests; expense approval is not included.
 
@@ -240,6 +255,6 @@ When approved, add separate `chart_of_accounts`, `accounting_periods`, `journal_
 
 ## 17. Open decisions
 
-Donation receipt cardinality; in-kind unit/catalog design; branch visibility for donors and financial accounts; multi-currency rules; sensitive-data retention; future expense approval.
+Donation receipt cardinality; in-kind catalogue and stock (requests use a free description and unit); branch visibility for donors and financial accounts; multi-currency rules; sensitive-data retention; future expense approval.
 
 Decided 2026-12-22: tenants are looked up by subdomain, matched to `tenants.slug`. Custom domains remain open.

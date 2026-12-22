@@ -23,7 +23,8 @@ class DevelopmentIdentitySeeder extends Seeder
             'beneficiary_contacts.view', 'beneficiary_contacts.manage',
             'social_assessments.view', 'social_assessments.create', 'social_assessments.update', 'social_assessments.complete',
             'social_assessments.view_sensitive', 'classifications.view', 'classifications.assign', 'eligibility.view', 'eligibility.record',
-            'assistance.view', 'assistance.approve', 'reports.view',
+            'assistance_requests.view', 'assistance_requests.view_sensitive', 'assistance_requests.create', 'assistance_requests.submit',
+            'assistance_requests.approve', 'assistance_allocations.manage', 'assistance_distributions.view', 'assistance_distributions.reverse', 'reports.view',
         ]],
         'researcher' => ['Researcher', [
             'families.view', 'families.create', 'families.update', 'families.manage_members',
@@ -31,12 +32,14 @@ class DevelopmentIdentitySeeder extends Seeder
             'beneficiary_contacts.view', 'beneficiary_contacts.manage',
             'social_assessments.view', 'social_assessments.create', 'social_assessments.update', 'social_assessments.complete',
             'social_assessments.view_sensitive', 'classifications.view', 'classifications.assign', 'eligibility.view',
+            'assistance_requests.view', 'assistance_requests.view_sensitive', 'assistance_requests.create', 'assistance_requests.submit',
         ]],
         'assistance-officer' => ['Assistance Officer', [
-            'families.view', 'beneficiaries.view', 'beneficiary_contacts.view', 'classifications.view', 'eligibility.view', 'assistance.view',
+            'families.view', 'beneficiaries.view', 'beneficiary_contacts.view', 'classifications.view', 'eligibility.view',
+            'assistance_requests.view', 'assistance_allocations.manage', 'assistance_distributions.view', 'assistance_distributions.record',
         ]],
         'accountant' => ['Accountant', ['finance.view', 'finance.manage', 'reports.view']],
-        'read-only' => ['Read Only', ['branches.view', 'families.view', 'beneficiaries.view', 'assistance.view', 'reports.view']],
+        'read-only' => ['Read Only', ['branches.view', 'families.view', 'beneficiaries.view', 'assistance_requests.view', 'reports.view']],
     ];
 
     public function run(TenantDatabaseContext $database, IdentityProvisioner $provisioner, Tenant $tenant): void

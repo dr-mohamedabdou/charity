@@ -3,6 +3,12 @@
 // Run by the concurrency tests as a separate process, to be a real second request.
 // Arguments: the operation, then the tenant, the actor and the two IDs or codes the operation needs. Prints "done" or "refused".
 
+use App\Domain\Approvals\ApprovalDecision;
+use App\Domain\Assistance\Models\AssistanceRequest;
+use App\Domain\Assistance\Services\AllocationService;
+use App\Domain\Assistance\Services\ApprovalService;
+use App\Domain\Assistance\Services\AssistanceRequestService;
+use App\Domain\Assistance\Services\DistributionService;
 use App\Domain\Beneficiaries\Models\Beneficiary;
 use App\Domain\Beneficiaries\Models\Family;
 use App\Domain\Beneficiaries\Services\FamilyMembershipService;
@@ -14,6 +20,7 @@ use App\Domain\SocialAssessment\Services\EligibilityService;
 use App\Domain\SocialAssessment\Services\SocialAssessmentService;
 use App\Domain\Tenancy\TenantDatabaseContext;
 use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 require __DIR__.'/../../vendor/autoload.php';
@@ -32,6 +39,7 @@ try {
         $actor = User::findOrFail($actorId);
         $family = fn () => Family::findOrFail($firstId);
         $beneficiary = fn () => Beneficiary::findOrFail($secondId);
+        $request = fn () => AssistanceRequest::findOrFail($firstId);
         $service = fn (string $class) => $app->make($class);
 
         match ($operation) {
@@ -41,6 +49,13 @@ try {
             'answer' => $service(SocialAssessmentService::class)->update($actor, SocialAssessment::findOrFail($firstId), ['values' => [$secondId => 'late']]),
             'classify' => $service(ClassificationAssignmentService::class)->assign($actor, ['family_id' => $firstId, 'classification_id' => $secondId, 'reason' => 'x']),
             'suspend' => $service(EligibilityService::class)->decide($actor, ['family_id' => $firstId, 'assistance_type_id' => $secondId, 'status' => 'suspended', 'rationale' => 'x']),
+            'draft' => $service(AssistanceRequestService::class)->create($actor, ['family_id' => $firstId, 'assistance_type_id' => $secondId]),
+            'approve' => $service(ApprovalService::class)->decide($actor, $request(), ApprovalDecision::Approve, ['step_id' => $secondId]),
+            'allocate' => $service(AllocationService::class)->allocate($actor, $request(), ['approved_item_id' => $secondId, 'quantity' => 600, 'client_reference' => (string) Str::uuid()]),
+            'deliver' => $service(DistributionService::class)->deliver($actor, $request(), [
+                'delivery_method' => 'cash', 'acknowledgement' => 'signature', 'recipient_name' => 'x', 'recipient_relationship' => 'x',
+                'client_reference' => (string) Str::uuid(), 'items' => [['allocation_id' => $secondId, 'quantity' => 600]],
+            ]),
         };
     });
     echo 'done';

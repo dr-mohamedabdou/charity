@@ -33,11 +33,15 @@ class RowLevelSecurityTest extends TenancyTestCase
             SQL);
 
         $this->assertSame([
-            'assessment_criteria', 'assessment_criterion_versions', 'assessment_values', 'assistance_types',
-            'beneficiaries', 'beneficiary_classification_assignments', 'beneficiary_classifications', 'beneficiary_contacts',
-            'branches', 'eligibility_history', 'families', 'family_members',
-            'permissions', 'role_permissions', 'roles', 'social_assessments', 'tenant_settings', 'tenants',
-            'user_branch_access', 'user_roles', 'users',
+            'approval_action_items', 'approval_actions', 'approval_requests', 'approval_workflow_steps',
+            'approval_workflow_versions', 'approval_workflows', 'assessment_criteria',
+            'assessment_criterion_versions', 'assessment_values', 'assistance_allocation_releases', 'assistance_allocations',
+            'assistance_approved_items', 'assistance_distribution_items', 'assistance_distributions',
+            'assistance_request_closures', 'assistance_request_items', 'assistance_request_revisions', 'assistance_requests', 'assistance_types',
+            'beneficiaries', 'beneficiary_classification_assignments', 'beneficiary_classifications',
+            'beneficiary_contacts', 'branches', 'eligibility_history', 'families', 'family_members', 'permissions',
+            'role_permissions', 'roles', 'social_assessments', 'tenant_settings', 'tenants', 'user_branch_access',
+            'user_roles', 'users',
         ], array_column($tables, 'relname'));
 
         foreach ($tables as $table) {

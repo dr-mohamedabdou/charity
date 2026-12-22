@@ -1,5 +1,8 @@
 <?php
 
+use App\Http\Controllers\Assistance\ApprovalWorkflowController;
+use App\Http\Controllers\Assistance\AssistanceRequestController;
+use App\Http\Controllers\Assistance\DeliveryController;
 use App\Http\Controllers\Auth\SessionController;
 use App\Http\Controllers\Beneficiaries\BeneficiaryContactController;
 use App\Http\Controllers\Beneficiaries\BeneficiaryController;
@@ -95,6 +98,37 @@ Route::middleware('tenant')->group(function () {
         Route::controller(EligibilityController::class)->prefix('/eligibility-decisions')->group(function () {
             Route::get('/', 'index')->middleware('can:eligibility.view');
             Route::post('/', 'store');
+        });
+
+        // Services check the permission and branch for every change.
+        Route::controller(ApprovalWorkflowController::class)->middleware('can:approval_workflows.manage')->group(function () {
+            Route::get('/approval-roles', 'roles');
+            Route::get('/approval-workflows', 'index');
+            Route::post('/approval-workflows', 'store');
+            Route::patch('/approval-workflows/{workflow}', 'update');
+            Route::put('/approval-workflows/{workflow}/draft', 'saveDraft');
+            Route::post('/approval-workflows/{workflow}/publish', 'publish');
+        });
+
+        Route::controller(AssistanceRequestController::class)->prefix('/assistance-requests')->group(function () {
+            Route::get('/', 'index')->middleware('can:assistance_requests.view');
+            Route::post('/', 'store');
+            Route::get('/pending-approval', 'pending');
+            Route::get('/{assistanceRequest}', 'show')->middleware('can:assistance_requests.view,assistanceRequest');
+            Route::patch('/{assistanceRequest}', 'update');
+
+            foreach (['submit', 'withdraw', 'approve', 'reject', 'return', 'close'] as $action) {
+                Route::post("/{assistanceRequest}/{$action}", $action);
+            }
+        });
+
+        Route::controller(DeliveryController::class)->group(function () {
+            Route::get('/assistance-requests/{assistanceRequest}/allocations', 'allocations')->middleware('can:assistance_requests.view,assistanceRequest');
+            Route::post('/assistance-requests/{assistanceRequest}/allocations', 'allocate');
+            Route::post('/assistance-allocations/{allocation}/release', 'release');
+            Route::get('/assistance-requests/{assistanceRequest}/distributions', 'distributions')->middleware('can:assistance_distributions.view,assistanceRequest');
+            Route::post('/assistance-requests/{assistanceRequest}/distributions', 'deliver');
+            Route::post('/assistance-distributions/{distribution}/reverse', 'reverse');
         });
     });
 });

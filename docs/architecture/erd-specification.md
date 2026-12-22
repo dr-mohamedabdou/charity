@@ -285,64 +285,150 @@ For assessments, classification assignments, and eligibility rows, exactly one o
 erDiagram
   TENANTS ||--o{ ASSISTANCE_TYPES : configures
   ASSISTANCE_TYPES ||--o{ ASSISTANCE_REQUESTS : categorizes
-  FAMILIES ||--o{ ASSISTANCE_REQUESTS : requests
-  BENEFICIARIES ||--o{ ASSISTANCE_REQUESTS : requests
-  ASSISTANCE_REQUESTS ||--o{ ASSISTANCE_DISTRIBUTIONS : fulfilled
-  ASSISTANCE_REQUESTS ||--o| APPROVAL_REQUESTS : approval
+  ASSISTANCE_TYPES |o--o{ APPROVAL_WORKFLOWS : uses
+  FAMILIES |o--o{ ASSISTANCE_REQUESTS : requests
+  BENEFICIARIES |o--o{ ASSISTANCE_REQUESTS : requests
+  ASSISTANCE_REQUESTS ||--|{ ASSISTANCE_REQUEST_REVISIONS : asks
+  ELIGIBILITY_HISTORY |o--o{ ASSISTANCE_REQUEST_REVISIONS : supports
+  ASSISTANCE_REQUEST_REVISIONS ||--o{ ASSISTANCE_REQUEST_ITEMS : lists
+  ASSISTANCE_REQUEST_REVISIONS ||--o| APPROVAL_REQUESTS : approval
   APPROVAL_WORKFLOWS ||--o{ APPROVAL_WORKFLOW_VERSIONS : versions
   APPROVAL_WORKFLOW_VERSIONS ||--o{ APPROVAL_WORKFLOW_STEPS : contains
+  ROLES ||--o{ APPROVAL_WORKFLOW_STEPS : decides
   APPROVAL_WORKFLOW_VERSIONS ||--o{ APPROVAL_REQUESTS : instantiates
   APPROVAL_REQUESTS ||--o{ APPROVAL_ACTIONS : records
+  APPROVAL_WORKFLOW_STEPS ||--o{ APPROVAL_ACTIONS : at
   USERS ||--o{ APPROVAL_ACTIONS : acts
+  APPROVAL_ACTIONS ||--o{ APPROVAL_ACTION_ITEMS : lowers
+  APPROVAL_REQUESTS ||--o{ ASSISTANCE_APPROVED_ITEMS : approves
+  ASSISTANCE_REQUEST_ITEMS ||--o| ASSISTANCE_APPROVED_ITEMS : becomes
+  ASSISTANCE_APPROVED_ITEMS ||--o{ ASSISTANCE_ALLOCATIONS : allocated
+  ASSISTANCE_REQUESTS ||--o{ ASSISTANCE_DISTRIBUTIONS : fulfilled
+  ASSISTANCE_DISTRIBUTIONS ||--|{ ASSISTANCE_DISTRIBUTION_ITEMS : contains
+  ASSISTANCE_ALLOCATIONS ||--o{ ASSISTANCE_DISTRIBUTION_ITEMS : delivered
+  ASSISTANCE_ALLOCATIONS ||--o{ ASSISTANCE_ALLOCATION_RELEASES : released
+  ASSISTANCE_REQUESTS ||--o{ ASSISTANCE_REQUEST_CLOSURES : closed
   ASSISTANCE_REQUESTS {
     uuid id PK
     uuid tenant_id FK
+    uuid branch_id FK
     uuid assistance_type_id FK
     uuid family_id FK
     uuid beneficiary_id FK
+    integer request_number
     string status
   }
-  ASSISTANCE_DISTRIBUTIONS {
+  ASSISTANCE_REQUEST_REVISIONS {
     uuid id PK
     uuid tenant_id FK
     uuid assistance_request_id FK
-    decimal amount
+    integer revision_number
+    uuid eligibility_decision_id FK
+    uuid submitted_by_user_id FK
+  }
+  ASSISTANCE_REQUEST_ITEMS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid revision_id FK
+    string kind
     decimal quantity
+    string unit
   }
   APPROVAL_WORKFLOWS {
     uuid id PK
     uuid tenant_id FK
     uuid assistance_type_id FK
     string name
+    boolean is_active
   }
   APPROVAL_WORKFLOW_VERSIONS {
     uuid id PK
     uuid tenant_id FK
     uuid approval_workflow_id FK
-    integer version_number
+    integer version
+    timestamp published_at
   }
   APPROVAL_WORKFLOW_STEPS {
     uuid id PK
     uuid tenant_id FK
     uuid workflow_version_id FK
     integer step_order
+    uuid role_id FK
   }
   APPROVAL_REQUESTS {
     uuid id PK
     uuid tenant_id FK
-    uuid workflow_version_id FK
     uuid assistance_request_id FK
+    uuid revision_id FK
+    uuid workflow_version_id FK
+    uuid current_step_id FK
+    string status
   }
   APPROVAL_ACTIONS {
     uuid id PK
     uuid tenant_id FK
     uuid approval_request_id FK
+    uuid step_id FK
     uuid actor_user_id FK
     string action
   }
+  APPROVAL_ACTION_ITEMS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid approval_action_id FK
+    uuid request_item_id FK
+    decimal quantity
+  }
+  ASSISTANCE_APPROVED_ITEMS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid approval_request_id FK
+    uuid request_item_id FK
+    decimal approved_quantity
+    decimal allocated_quantity
+  }
+  ASSISTANCE_ALLOCATIONS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid approved_item_id FK
+    uuid branch_id FK
+    decimal quantity
+    decimal delivered_quantity
+    decimal released_quantity
+  }
+  ASSISTANCE_ALLOCATION_RELEASES {
+    uuid id PK
+    uuid tenant_id FK
+    uuid allocation_id FK
+    decimal quantity
+    uuid released_by_user_id FK
+  }
+  ASSISTANCE_REQUEST_CLOSURES {
+    uuid id PK
+    uuid tenant_id FK
+    uuid assistance_request_id FK
+    uuid closed_by_user_id FK
+  }
+  ASSISTANCE_DISTRIBUTIONS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid assistance_request_id FK
+    uuid branch_id FK
+    string kind
+    date distributed_on
+    uuid recipient_beneficiary_id FK
+    timestamp reversed_at
+  }
+  ASSISTANCE_DISTRIBUTION_ITEMS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid distribution_id FK
+    uuid allocation_id FK
+    decimal quantity
+  }
 ```
 
-Approval instances preserve the immutable workflow version used at initiation. MVP approval scope is assistance requests; expense approval is not included.
+A request has one round of approval for each revision submitted. Rounds keep the immutable workflow version used at initiation. MVP approval scope is assistance requests; expense approval is not included.
 
 ## 8. Donors and donations
 
@@ -490,4 +576,4 @@ Apply the pattern to family, beneficiary, assistance, donation, account, and doc
 
 ERD cardinalities do not replace checks, unique constraints, composite FKs, or service-level transactional invariants. RLS protects tenant boundaries but does not replace branch authorization.
 
-Open decisions: receipt cardinality/reissue rules; expense approvals; in-kind item/unit conventions; branch visibility for donors and finance; whether allocation targets need dedicated funds/program tables.
+Open decisions: receipt cardinality/reissue rules; expense approvals; in-kind catalogue and stock; branch visibility for donors and finance; whether allocation targets need dedicated funds/program tables.

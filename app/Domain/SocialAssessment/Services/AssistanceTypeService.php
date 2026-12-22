@@ -28,12 +28,18 @@ class AssistanceTypeService extends DefinitionService
 
     protected function store(Definition $definition, array $attributes): array
     {
-        return $this->saveFields($definition, Validator::make($attributes, [
+        $data = Validator::make($attributes, [
             'code' => $this->codeRules($definition),
             'name' => [...$this->presence($definition), 'string', 'max:255'],
             'description' => ['nullable', 'string', 'max:2000'],
             'applies_to' => ['sometimes', 'required', Rule::enum(SubjectType::class)],
             'is_active' => ['sometimes', 'required', 'boolean'],
-        ])->validate());
+            'requires_eligibility' => ['sometimes', 'required', 'boolean'],
+            'requires_assessment' => ['sometimes', 'required', 'boolean'],
+        ])->validate();
+        $this->ensure(($data['requires_eligibility'] ?? $definition->requires_eligibility) || ! ($data['requires_assessment'] ?? $definition->requires_assessment),
+            'requires_assessment', 'An assessment can only be required together with eligibility.');
+
+        return $this->saveFields($definition, $data);
     }
 }

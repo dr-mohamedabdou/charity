@@ -47,9 +47,18 @@ final class PermissionCatalogue
         'eligibility.record' => 'Record eligibility decisions',
         'assistance_types.manage' => 'Manage types of support',
 
+        'approval_workflows.manage' => 'Manage approval workflows',
+        'assistance_requests.view' => 'View assistance requests, without reasons and comments',
+        'assistance_requests.view_sensitive' => 'View the reasons, notes and comments of assistance requests',
+        'assistance_requests.create' => 'Start and edit assistance requests',
+        'assistance_requests.submit' => 'Submit and withdraw assistance requests',
+        'assistance_requests.approve' => 'Decide on assistance requests, at the steps of one\'s roles',
+        'assistance_allocations.manage' => 'Allocate approved assistance, and release or close what is not needed',
+        'assistance_distributions.view' => 'View deliveries and their recipients',
+        'assistance_distributions.record' => 'Record deliveries',
+        'assistance_distributions.reverse' => 'Reverse deliveries that were recorded wrongly',
+
         // Reserved for later milestones; nothing checks these yet.
-        'assistance.view' => 'View assistance requests',
-        'assistance.approve' => 'Approve assistance requests',
         'finance.view' => 'View finance records',
         'finance.manage' => 'Manage finance records',
         'reports.view' => 'View reports',
