@@ -3,8 +3,7 @@
 The rules are in [finance.md](../finance.md). This records the decisions behind them, approved 2026-12-22.
 
 Built in separate parts: 6.0 stricter assistance amounts, 6A accounts and posting, 6B income, expenses, transfers and
-reversals, 6C closing of books, payments of assistance, reports and setup, 6D documents. Closing was first planned for 6B;
-it was not in the scope given for that part, and setup in 6C is the first thing that needs it.
+reversals, 6C closing of books, then payments of assistance, reports and setup, 6D documents.
 
 | Question | Decision |
 |---|---|
@@ -20,6 +19,23 @@ it was not in the scope given for that part, and setup in 6C is the first thing 
 | Must an organization use finance? | No, but once set up, every delivery of money needs a payment |
 | Documents? | Last, in 6D, after deciding on private storage and virus scanning |
 | Separate lines and expenses tables? | No; one row per transaction, so a transfer cannot be half saved |
+
+## Scope change: closing of books moved from 6B to 6C
+
+Approved 2026-12-22. The approved plan had closing in 6B. It was left out of the scope given for 6B, and has deliberately been
+moved to the beginning of 6C.
+
+**It is a prerequisite for the rest of 6C, not an optional reporting feature.** Payments of assistance, reports and setup
+are not started until closing is built and tested, because they depend on it:
+
+- Setup closes the books through the day before an organization starts, so that earlier deliveries are not paid again.
+- Deliveries dated in closed books are refused.
+- A report of a past month can only be relied on if that month can no longer change.
+
+Closing also changes what 6B built: nothing can be posted with a date in closed books, and a correction of a transaction in
+closed books is dated on the first open day instead of the original's date.
+
+Until then, any past day can still change. This is one of the reasons why finance is not ready for real money.
 
 ## Choices made while building
 

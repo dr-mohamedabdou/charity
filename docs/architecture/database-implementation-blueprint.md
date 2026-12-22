@@ -261,6 +261,8 @@ One row holds a transaction with its source and/or destination account, so a tra
 
 Posting locks the accounts, checks the balance and gives the number, all in one database transaction. See [finance.md](../finance.md).
 
+Closing of books was moved from part 6B to the beginning of 6C, as a prerequisite for the rest of that part; see the [Milestone 6 notes](../implementation/milestone-6-notes.md).
+
 Posted transactions are immutable; use reversals. Do not claim trial balance, balance sheet, or P&L functionality from the operational cash model.
 
 ## 15. Security layers

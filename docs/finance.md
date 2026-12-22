@@ -5,8 +5,9 @@ double-entry bookkeeping: there is no ledger, chart of accounts, budget or bank 
 the [Milestone 6 notes](implementation/milestone-6-notes.md).
 
 > **Not ready for real money.** Parts 6A and 6B are built: accounts, assignments, categories, opening balances, income,
-> expenses, transfers, reversals and posting. Still missing: closing of books, payments of assistance and reports (6C), and
-> documents (6D). Until 6C, delivering money for an approved request does not change any account, so balances would be wrong.
+> expenses, transfers, reversals and posting. Still missing: closing of books, which
+> [comes first in 6C](implementation/milestone-6-notes.md#scope-change-closing-of-books-moved-from-6b-to-6c) because the rest
+> depends on it, then payments of assistance and reports (6C), and documents (6D). Until 6C, delivering money for an approved request does not change any account, so balances would be wrong.
 
 ## Accounts
 
