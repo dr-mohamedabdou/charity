@@ -7,7 +7,7 @@ The rules are in [assistance.md](../assistance.md). This records the decisions b
 | Can a family member have their own request? | Yes; other open requests in the family are shown |
 | When must eligibility be valid? | At submission and final approval; later only a decision against them counts |
 | What can a workflow be? | Ordered steps with one approver each; no amount limits |
-| Can people approve their own requests? | No, and nobody decides twice in a round; not configurable |
+| Can people approve their own requests? | No, including requests they only wrote or edited; and nobody decides twice in a round; not configurable |
 | Can approvers change quantities? | Only lower them |
 | What happens after a return? | A new round from the first step, under the workflow of that moment |
 | Is there an item catalogue? | No, a description and a unit |
@@ -36,6 +36,13 @@ Approved 2026-12-22, in the fifth migration and before any use:
 - The currency is fixed once money was requested.
 - The final approver does not record the delivery. The submitter may, so two people are enough for a
   workflow with one step.
+
+## Authors and approval
+
+Until the sixth migration only the submitter was kept from deciding, so an author could approve their own request if a
+colleague submitted it (issue #4). Now nobody who started, edited or submitted it, in any round, can decide on it. If
+that leaves no approver for a step, give the role to someone else, or withdraw the request and have others write it again.
+Edits made before that migration are not known to it.
 
 ## Limits
 

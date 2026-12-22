@@ -146,6 +146,7 @@ Subject, `branch_id`, `assistance_type_id`, `assistance_type_name` as it was, `r
 - `assistance_request_revisions`: what was asked at each submission: `revision_number`, `reason`, `notes`, `eligibility_decision_id`, `submitted_at`, `submitted_by_user_id`. Fixed once submitted. Repeats the subject and type so that foreign keys can prove that the eligibility decision fits.
 - `assistance_request_items`: `line_number`, `kind` (`money`, `in_kind`), `description`, `quantity numeric(14,2)`, `unit` (the currency code for money), `estimated_unit_value`.
 - `assistance_request_closures`: `reason`, `closed_by_user_id` and time of each closing. Never changed.
+- `assistance_request_editors`: who edited the request after it was started, once each. Never changed.
 - `assistance_approved_items`: `requested_quantity`, `approved_quantity` and `allocated_quantity` of each item of the approved revision.
 
 ### `assistance_allocations`
@@ -164,7 +165,7 @@ One handover, of money or in kind (`kind`): `branch_id`, `distributed_on`, `deli
 - `approval_workflow_versions`: `version`, `published_at`, `published_by_user_id`. A draft until published, then immutable.
 - `approval_workflow_steps`: `step_order`, `name` and `role_id`, belonging to a version.
 - `approval_requests`: one round of approval, for one revision and one exact version: `current_step_id`, `status`, `submitted_by_user_id`, `finished_at`.
-- `approval_actions`: step, actor, `action` (`approve`, `reject`, `return`), comment, timestamp. Never changed. The actor cannot be the submitter, or act twice in a round.
+- `approval_actions`: step, actor, `action` (`approve`, `reject`, `return`), comment, timestamp. Never changed. The actor cannot have started, edited or submitted the request, or act twice in a round.
 - `approval_action_items`: quantities an approver lowered.
 
 Editing a workflow creates a new published version; running requests remain bound to their original version. MVP approval scope is assistance requests; expense approval is not included.

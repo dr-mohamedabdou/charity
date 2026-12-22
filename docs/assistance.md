@@ -51,7 +51,8 @@ also asks that the decision be linked to a completed assessment.
 - Without a published workflow nothing can be submitted. **Nothing is ever approved automatically.**
 
 To decide a step, someone needs the step's role (active), `assistance_requests.approve` and access to the subject's
-branch. Nobody can decide on a request they submitted, or decide two steps of the same round. An approver can lower
+branch. Nobody can decide on a request that they started, edited or submitted, in any round, or decide two steps of the
+same round. An edit counts for good, whatever was changed. An approver can lower
 quantities, even to zero, but not raise them. Rejecting and returning need a comment. A returned request starts again
 at the first step.
 
@@ -113,8 +114,8 @@ Run the commands where the owner role's credentials are configured, not on a pro
 php artisan migrate --database=pgsql_owner --force
 ```
 
-This runs the five migrations `2026_12_26_000001` to `2026_12_26_000005`. Existing types of support start with
-`requires_eligibility` on. The fifth refuses to run if there are already assistance requests, so run all five together. Do not roll them back once there is real data: that deletes every request,
+This runs the six migrations `2026_12_26_000001` to `2026_12_26_000006`. Existing types of support start with
+`requires_eligibility` on. The fifth refuses to run if there are already assistance requests, so run all six together. Do not roll them back once there is real data: that deletes every request,
 approval and delivery.
 
 **2. Seed the permissions.** Only Organization Administrators receive them.
@@ -127,16 +128,16 @@ php artisan db:seed --class=PermissionSeeder --force
 [Milestone 4](social-assessments.md#milestone-4-deployment-instructions). There is still no screen for this.
 
 **4. Publish a workflow for each organization.** Until then nothing can be submitted. Its approvers must be different
-people from those who submit, and the last one different from those who record deliveries.
+people from those who write, edit or submit requests, and the last one different from those who record deliveries.
 
 **5. Verify.**
 
-- [ ] `php artisan migrate:status --database=pgsql_owner` shows all five as `Ran`.
-- [ ] The query below returns 15 rows, all `t`.
+- [ ] `php artisan migrate:status --database=pgsql_owner` shows all six as `Ran`.
+- [ ] The query below returns 16 rows, all `t`.
 - [ ] A user without the new permissions gets 403 from `GET /assistance-requests`; a user of another organization gets
   404 for a request's address.
 - [ ] A user limited to one branch sees only that branch's requests.
-- [ ] A test request can be submitted, but not approved by the person who submitted it.
+- [ ] A test request can be submitted, but not approved by the person who wrote it or the one who submitted it.
 
 ```sql
 SELECT relname, relrowsecurity AND relforcerowsecurity AS isolated FROM pg_class
@@ -154,7 +155,7 @@ WHERE relkind = 'r' AND (relname LIKE 'approval\_%' OR relname LIKE 'assistance\
 | Submitted revisions, published workflows, decisions and deliveries never change | Restrictive policies and column privileges |
 | Rejected and withdrawn requests stay so | Restrictive policy |
 | Only the current step can be decided, once | Restrictive policy and unique constraint |
-| Nobody decides on their own submission, or twice in a round | Check constraint, composite foreign keys, unique constraint |
+| Nobody decides on a request they started, edited or submitted, or twice in a round | Restrictive policy, check constraint, composite foreign keys, unique constraint |
 | Items are approved only after an approved round | Restrictive policy |
 | Allocation and delivery need an approved request | Restrictive policies |
 | Delivered ≤ allocated ≤ approved ≤ requested | Totals kept by triggers, with check constraints |
@@ -166,7 +167,8 @@ WHERE relkind = 'r' AND (relname LIKE 'approval\_%' OR relname LIKE 'assistance\
 The four functions that keep totals run as the owner role, because the runtime role may not write totals. Their
 search path is fixed, they can only be called by their triggers, and row-level security binds them too.
 
-Checked by the application only, while the subject and the request are locked: status transitions, the approver's role
+Checked by the application only, while the subject and the request are locked: that everyone who edits a request is
+recorded in `assistance_request_editors`, status transitions, the approver's role
 and branch, the order of steps when moving on, that an approved quantity matches what the approvers left, current
 eligibility, dates, recipients, and that types and subjects are active.
 

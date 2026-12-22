@@ -308,6 +308,7 @@ erDiagram
   ASSISTANCE_ALLOCATIONS ||--o{ ASSISTANCE_DISTRIBUTION_ITEMS : delivered
   ASSISTANCE_ALLOCATIONS ||--o{ ASSISTANCE_ALLOCATION_RELEASES : released
   ASSISTANCE_REQUESTS ||--o{ ASSISTANCE_REQUEST_CLOSURES : closed
+  ASSISTANCE_REQUESTS ||--o{ ASSISTANCE_REQUEST_EDITORS : edited
   ASSISTANCE_REQUESTS {
     uuid id PK
     uuid tenant_id FK
@@ -402,6 +403,12 @@ erDiagram
     uuid allocation_id FK
     decimal quantity
     uuid released_by_user_id FK
+  }
+  ASSISTANCE_REQUEST_EDITORS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid assistance_request_id FK
+    uuid user_id FK
   }
   ASSISTANCE_REQUEST_CLOSURES {
     uuid id PK
