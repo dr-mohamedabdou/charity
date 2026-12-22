@@ -95,8 +95,63 @@ old branch no longer does.
 - Someone who may record an answer needs both `.update` and `.view_sensitive`.
 - The researcher named on an assessment must be an active user who can reach the branch. Being named gives no access.
 
-After deploying, run `php artisan db:seed --class=PermissionSeeder --force`. Only each Organization Administrator
-receives the new permissions.
+The permissions must be seeded and assigned when this milestone is deployed, as described next.
+
+## Milestone 4 Deployment Instructions
+
+Both commands use the owner role, so run them where its credentials are configured, not on a production web or queue
+server (see [Creating a tenant's first administrator](iam-architecture.md#creating-a-tenants-first-administrator)).
+
+**1. Migrate as the owner role.** The runtime role is refused.
+
+```bash
+php artisan migrate --database=pgsql_owner --force
+```
+
+This runs, in this order:
+
+1. `2026_12_25_000001_create_social_assessment_tables`
+2. `2026_12_25_000002_strengthen_social_assessment_history`
+
+Do not roll these back once there is real data. Run together, they are also rolled back together, which deletes every
+assessment, classification and eligibility decision. Correct problems with a new migration instead.
+
+**2. Seed the permissions.**
+
+```bash
+php artisan db:seed --class=PermissionSeeder --force
+```
+
+This gives them to each active tenant's Organization Administrator only. See
+[Adding permissions in a later milestone](iam-architecture.md#adding-permissions-in-a-later-milestone).
+
+**3. Assign the [new permissions](#permissions) to existing roles.** No other role receives them automatically, and each
+organization decides who needs them. Take particular care with `social_assessments.view_sensitive` and
+`eligibility.record`. There is no screen or route for this yet: use `RoleService::syncPermissions`, following
+[Managing users and roles](authorization-model.md#managing-users-and-roles). It replaces the role's whole set, so
+include the permissions the role already has.
+
+**4. Verify.**
+
+- [ ] **Migrations:** `php artisan migrate:status --database=pgsql_owner` shows both as `Ran`.
+- [ ] **Permissions:** the first query below returns 12. An Organization Administrator can open
+  `GET /assessment-criteria`; a user whose roles have none of the new permissions gets 403.
+- [ ] **Tenant isolation:** the second query returns eight rows, all `t`. Requesting one organization's assessment while
+  signed in to another gives 404.
+- [ ] **Branch authorization:** a user limited to one branch, with `social_assessments.view`, sees only that branch's
+  families and beneficiaries in `GET /social-assessments`, and gets 403 when opening an assessment from another branch.
+
+```sql
+SELECT count(*) FROM permissions
+WHERE module IN ('social_assessments', 'assessment_criteria', 'classifications', 'eligibility', 'assistance_types');
+
+SELECT relname, relrowsecurity AND relforcerowsecurity AS isolated FROM pg_class
+WHERE relname IN ('assessment_criteria', 'assessment_criterion_versions', 'social_assessments', 'assessment_values',
+    'beneficiary_classifications', 'beneficiary_classification_assignments', 'assistance_types', 'eligibility_history');
+```
+
+The automated tests cover isolation and branch access in more depth, but empty the database they use. Run them
+[in development](implementation/milestone-1-setup.md#tests) before deploying, never in production.
 
 ## Enforced by PostgreSQL
 
