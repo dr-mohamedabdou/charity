@@ -55,7 +55,7 @@ Out of MVP: full accounting, HR/payroll, inventory, procurement, online donation
 `id`, `tenant_id FK`, `code`, `name`, `address`, `phone`, `is_active`, timestamps. Constraints: `UNIQUE (tenant_id,id)` and `UNIQUE (tenant_id,code)`.
 
 ### `tenant_settings`
-`id`, `tenant_id UNIQUE FK`, `settings jsonb`, timestamps. Do not store plaintext secrets in settings.
+`id`, `tenant_id FK`, `setting_key`, `setting_value jsonb`, timestamps. One row per setting: `UNIQUE (tenant_id,setting_key)`. *(Changed 2026-12-22 from one JSONB row per tenant.)* Do not store plaintext secrets in settings.
 
 ### `plans` and `subscriptions`
 Platform-level billing tables. `plans` contains code, name, limits/features JSONB and active status. `subscriptions` links tenant and plan with status and effective dates.
@@ -204,4 +204,6 @@ When approved, add separate `chart_of_accounts`, `accounting_periods`, `journal_
 
 ## 17. Open decisions
 
-Donation receipt cardinality; multiple active family memberships; in-kind unit/catalog design; branch visibility for donors and financial accounts; multi-currency rules; trusted tenant lookup mechanism; sensitive-data retention; future expense approval.
+Donation receipt cardinality; multiple active family memberships; in-kind unit/catalog design; branch visibility for donors and financial accounts; multi-currency rules; sensitive-data retention; future expense approval.
+
+Decided 2026-12-22: tenants are looked up by subdomain, matched to `tenants.slug`. Custom domains remain open.

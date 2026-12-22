@@ -32,7 +32,7 @@ erDiagram
 ```mermaid
 erDiagram
   TENANTS ||--o{ BRANCHES : has
-  TENANTS ||--|| TENANT_SETTINGS : configures
+  TENANTS ||--o{ TENANT_SETTINGS : configures
   TENANTS ||--o{ SUBSCRIPTIONS : subscribes
   PLANS ||--o{ SUBSCRIPTIONS : defines
   TENANTS {
@@ -49,8 +49,9 @@ erDiagram
   }
   TENANT_SETTINGS {
     uuid id PK
-    uuid tenant_id FK,UK
-    json settings
+    uuid tenant_id FK
+    string setting_key
+    jsonb setting_value
   }
   PLANS {
     uuid id PK
@@ -65,7 +66,7 @@ erDiagram
   }
 ```
 
-A tenant has many branches and historical subscriptions; the baseline has one settings record per tenant. Plans are platform-level definitions.
+A tenant has many branches and historical subscriptions; settings are stored as one row per key, unique within a tenant (changed 2026-12-22). Plans are platform-level definitions.
 
 ## 4. Identity and access
 
