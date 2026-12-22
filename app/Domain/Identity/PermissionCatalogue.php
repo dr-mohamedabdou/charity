@@ -34,6 +34,19 @@ final class PermissionCatalogue
         'beneficiary_contacts.view' => 'View beneficiary contacts',
         'beneficiary_contacts.manage' => 'Manage beneficiary contacts',
 
+        'social_assessments.view' => 'View social assessments, without their content',
+        'social_assessments.create' => 'Start social assessments',
+        'social_assessments.update' => 'Update and cancel draft assessments',
+        'social_assessments.complete' => 'Complete social assessments',
+        'social_assessments.view_sensitive' => 'View and change the content of social assessments',
+        'assessment_criteria.manage' => 'Manage assessment criteria',
+        'classifications.view' => 'View the classifications of families and beneficiaries',
+        'classifications.manage' => 'Manage classification definitions',
+        'classifications.assign' => 'Assign and end classifications',
+        'eligibility.view' => 'View eligibility history',
+        'eligibility.record' => 'Record eligibility decisions',
+        'assistance_types.manage' => 'Manage types of support',
+
         // Reserved for later milestones; nothing checks these yet.
         'assistance.view' => 'View assistance requests',
         'assistance.approve' => 'Approve assistance requests',
