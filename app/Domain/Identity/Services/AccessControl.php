@@ -41,6 +41,18 @@ class AccessControl
             ->distinct()->orderBy('permissions.code')->pluck('permissions.code')->all();
     }
 
+    /** @return list<string> IDs of the active roles the user has now. */
+    public function activeRoleIds(User $user): array
+    {
+        if (! $this->activeUser($user)) {
+            return [];
+        }
+
+        return DB::table('user_roles')->join('roles', 'roles.id', '=', 'user_roles.role_id')
+            ->where('user_roles.tenant_id', $user->tenant_id)->where('user_roles.user_id', $user->id)
+            ->where('roles.is_active', true)->pluck('roles.id')->all();
+    }
+
     public function hasOrganizationWideAccess(User $user): bool
     {
         return $this->activeUser($user)

@@ -77,6 +77,10 @@ class RoleService
             throw ValidationException::withMessages(['role' => 'This role is still assigned to users.']);
         }
 
+        if (DB::table('approval_workflow_steps')->where('role_id', $role->id)->exists()) {
+            throw ValidationException::withMessages(['role' => 'This role is part of an approval workflow. Deactivate it instead.']);
+        }
+
         DB::transaction(function () use ($actor, $role) {
             $role->delete();
             $this->log->changed('role.deleted', ['actor_id' => $actor->id, 'role_id' => $role->id]);

@@ -23,7 +23,7 @@ abstract class SubjectRecordService
 
     public function __construct(
         protected readonly AccessControl $access,
-        private readonly TenantContext $context,
+        protected readonly TenantContext $context,
         private readonly SecurityLog $log,
     ) {}
 
