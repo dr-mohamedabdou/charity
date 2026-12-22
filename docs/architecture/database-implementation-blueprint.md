@@ -257,7 +257,7 @@ Each service checks authorization/context, validates invariants, opens a transac
 
 One row holds a transaction with its source and/or destination account, so a transfer:
 - has two different accounts of the same tenant and currency;
-- cannot be saved or posted on one side only.
+- cannot be saved, posted or reversed on one side only.
 
 Posting locks the accounts, checks the balance and gives the number, all in one database transaction. See [finance.md](../finance.md).
 

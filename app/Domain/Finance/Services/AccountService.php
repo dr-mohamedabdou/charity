@@ -96,7 +96,7 @@ class AccountService extends FinanceService
 
             $assignment = new AccountAssignment;
             $assignment->forceFill([...$data, 'financial_account_id' => $account->id, 'assigned_by_user_id' => $actor->id])->save();
-            $this->record('financial_account.assigned', $actor, $account->id, ['user_id' => $user->id]);
+            $this->log('financial_account.assigned', $actor, $account->id, ['user_id' => $user->id]);
 
             return $assignment->refresh();
         }, 'user_id', 'This user is already assigned.');
@@ -109,7 +109,7 @@ class AccountService extends FinanceService
             $assignment->refresh();
             $this->ensure($assignment->ended_at === null, 'ended_at', 'This assignment has already ended.');
             $assignment->forceFill(['ended_at' => now(), 'ended_by_user_id' => $actor->id])->save();
-            $this->record('financial_account.unassigned', $actor, $account->id, ['user_id' => $assignment->user_id]);
+            $this->log('financial_account.unassigned', $actor, $account->id, ['user_id' => $assignment->user_id]);
 
             return $assignment->refresh();
         }, 'ended_at', 'This assignment has already ended.');
@@ -155,6 +155,6 @@ class AccountService extends FinanceService
         (new AccountEvent)->forceFill([
             'financial_account_id' => $account->id, 'event' => $event, 'reason' => $reason, 'changes' => $changes, 'actor_user_id' => $actor->id,
         ])->save();
-        $this->record("financial_account.{$event}", $actor, $account->id, $changes === null ? [] : ['fields' => array_keys($changes)]);
+        $this->log("financial_account.{$event}", $actor, $account->id, $changes === null ? [] : ['fields' => array_keys($changes)]);
     }
 }

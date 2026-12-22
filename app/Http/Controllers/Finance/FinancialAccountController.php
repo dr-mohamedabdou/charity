@@ -21,6 +21,8 @@ use Illuminate\Validation\Rule;
 
 class FinancialAccountController extends Controller
 {
+    use PresentsTransactions;
+
     public function __construct(private readonly AccountService $service, private readonly AccessControl $access) {}
 
     public function index(Request $request): LengthAwarePaginator
@@ -82,7 +84,7 @@ class FinancialAccountController extends Controller
 
     public function openingBalance(Request $request, FinancialAccount $account, TransactionService $transactions): JsonResponse
     {
-        return response()->json($transactions->recordOpeningBalance($request->user(), $account, $request->all()), 201);
+        return response()->json($this->presentTransaction($request, $transactions->recordOpeningBalance($request->user(), $account, $request->all())), 201);
     }
 
     /** The full account number is for whoever manages the account; balances need their own permission. */

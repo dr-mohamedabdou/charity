@@ -4,10 +4,9 @@ Cashboxes, bank accounts and e-wallets, and the money that enters, leaves or mov
 double-entry bookkeeping: there is no ledger, chart of accounts, budget or bank connection. The decisions behind it are in
 the [Milestone 6 notes](implementation/milestone-6-notes.md).
 
-**So far (part 6A):** accounts, assignments, categories, opening balances and posting. Not yet: recording income, expenses
-and transfers, reversals and closing (6B); payments of assistance and reports (6C); documents (6D). Until 6C, delivering
-money for an approved request has no effect here. **Do not use this for real money before 6B**, because a wrong posted
-amount cannot be corrected yet.
+> **Not ready for real money.** Parts 6A and 6B are built: accounts, assignments, categories, opening balances, income,
+> expenses, transfers, reversals and posting. Still missing: closing of books, payments of assistance and reports (6C), and
+> documents (6D). Until 6C, delivering money for an approved request does not change any account, so balances would be wrong.
 
 ## Accounts
 
@@ -35,14 +34,49 @@ use `limitToBranches(...)` and `openTo(...)`.
 
 ## Transactions
 
+| Type | Money leaves | Money enters | Also needs |
+|---|---|---|---|
+| `income` | | account | category, method |
+| `expense` | account | | category, method |
+| `transfer` | account | another account | |
+| `opening_balance` | only if overdrawn | account | |
+
 `draft` → `posted`, or `draft` → `cancelled`. Only posted transactions count and have a number. Numbers run on without gaps
 for the whole organization. Drafts are never deleted.
 
+- **Transfers are one row** holding both accounts, so one side can never change without the other. Whoever records or posts a
+  transfer must be able to use both accounts.
 - Only the person who recorded a draft can edit it; someone else can cancel it.
-- **Someone else must post it.** The only exception will be income received at the counter.
+- **Someone else must post it.** The only exception is income, which the person at the counter may record and post alone.
 - Posting names the draft's `version`, so nobody posts something they have not seen.
-- A posted transaction never changes.
+- **A posted transaction never changes.** Mistakes are [reversed](#reversals).
 - An account has one opening balance, and nothing is dated before it. Without one, an account starts at zero.
+- Dates are never in the future, in the organization's time zone.
+- The method must suit the account: `cash` for a cashbox, `e_wallet` for an e-wallet, `bank_transfer`, `cheque` or `other`
+  for a bank. A cheque counts as received or paid on the date recorded; clearing is not followed.
+- For an account of the whole organization, `branch_id` says which branch the income or expense is for, and must be sent
+  even if null. For a branch's account it is always that branch.
+- `client_reference` is a UUID made by the client. Sending the same one twice saves one transaction. `reference` is free
+  text, such as the number on a receipt, and may repeat.
+- Names of payers and payees belong in `counterparty_name`, which has its own permission, not in the description.
+
+## Reversals
+
+A reversal is a new transaction of the same type, amount, category and branch in the opposite direction, linked to the
+original. The original is not touched; `is_reversed` is worked out.
+
+| `kind` | Meaning | Date | Account |
+|---|---|---|---|
+| `correction` | It was recorded wrongly | The original's | The original's |
+| `refund` | The money really came back | The day it did | The original's, or another of the same branch or the organization |
+
+- Always the full amount, once, and with a reason. To correct a transaction, reverse it and record the right one.
+- A reversal is a draft that **someone else posts**, even for income. It cannot be edited, only cancelled and recorded again.
+- A reversal cannot be reversed. Transfers and opening balances can only be corrected, not refunded.
+- It cannot take out money that is no longer there. If the wrong amount was too low, record the right one first.
+- **A wrong opening balance:** record its reversal and the right opening balance as drafts, then post the new one with
+  `with_reversal_id`. Both are posted together or not at all, which also works after some of the money was spent.
+- Until books can be closed (6C), a correction can change the balance of any past day.
 
 ## Permissions
 
@@ -54,7 +88,15 @@ for the whole organization. Drafts are never deleted.
 | `financial_accounts.oversee` | Reach every account in one's branches without an assignment |
 | `financial_categories.manage` | Manage categories; also needs organization-wide access |
 | `financial_transactions.view` | See the transactions of one's accounts |
-| `financial_transactions.post` | Post or cancel what others recorded |
+| `financial_transactions.view_sensitive` | See names of payers and payees, and reasons for reversals |
+| `financial_transactions.record_income` | Record income |
+| `financial_transactions.record_expense` | Record expenses |
+| `financial_transfers.record` | Record transfers between accounts one can use |
+| `financial_transactions.reverse` | Record reversals |
+| `financial_transactions.post` | Post what others recorded, or cancel it; also one's own income |
+
+Holding all of them does not help one person: PostgreSQL refuses to post an expense, transfer, opening balance or reversal
+for whoever recorded it. People who post usually need `view_sensitive` too, to read the reason for a reversal.
 
 No permission for families, assistance or approvals opens any of this. The reserved codes `finance.view` and
 `finance.manage` were never used and have been retired. Databases that were already seeded keep them, without effect.
@@ -67,11 +109,15 @@ Besides row-level security, forced on all five tables:
 |---|---|
 | References stay in the tenant; accounts have the transaction's and the organization's currency | Composite foreign keys |
 | Each type has the right accounts and category; a transfer has both sides in one row | Check constraint, foreign key |
+| A reversal has the type, amount and currency of its original | Composite foreign key |
+| It has the original's category and branch, the opposite accounts, and no earlier date; only posted originals that are not reversals | Trigger |
+| One reversal per transaction, not counting cancelled drafts | Partial unique index |
+| The same submission is saved once | Unique key |
 | Amounts are positive numbers | Check constraint |
 | What is recorded starts as a draft; posted and cancelled transactions never change | Column privileges, policy |
 | Nothing is edited in the act of posting | Trigger |
-| Only income may be posted by whoever recorded it | Check constraint |
-| No overspending, one opening balance and nothing before it, active accounts only | Trigger that locks the accounts |
+| Only income, and not its reversal, may be posted by whoever recorded it | Check constraint |
+| No overspending, one opening balance and nothing before it, active accounts only | Trigger that locks the accounts. It can wait until two postings are both done, but never be skipped |
 | An account ends only when empty and without drafts | Trigger |
 | Income and expenses of a branch's account belong to that branch | Trigger |
 | One current assignment per person and one custodian per account | Partial unique indexes |
@@ -88,23 +134,27 @@ Permissions and assignments are enforced by the application, like all access wit
 | `GET /financial-accounts/{id}/events` | `financial_accounts.manage` |
 | `GET`, `POST /financial-accounts/{id}/assignments`, `POST /financial-account-assignments/{id}/end` | `financial_accounts.manage` |
 | `POST /financial-accounts/{id}/opening-balance` | `financial_accounts.manage` |
-| `GET /financial-categories` | `financial_transactions.view` or `financial_categories.manage` |
+| `GET /financial-categories` | `financial_transactions.view`, `.record_income`, `.record_expense` or `financial_categories.manage` |
 | `POST /financial-categories`, `PATCH /financial-categories/{id}` | `financial_categories.manage` |
 | `GET /financial-transactions`, `GET /financial-transactions/{id}` | `financial_transactions.view` |
-| `PATCH /financial-transactions/{id}` | `financial_accounts.manage`, and having recorded it |
+| `POST /financial-transactions` (`type` `income` or `expense`) | `financial_transactions.record_income` or `.record_expense` |
+| `POST /financial-transfers` | `financial_transfers.record` |
+| `POST /financial-transactions/{id}/reverse` | `financial_transactions.reverse` |
+| `PATCH /financial-transactions/{id}` | The permission to record it, and having recorded it |
 | `POST /financial-transactions/{id}/post` | `financial_transactions.post` |
 | `POST /financial-transactions/{id}/cancel` | `financial_transactions.post`, or having recorded it |
 
 ## Security log
 
 `financial_account.` `created`, `changed`, `deactivated`, `reactivated`, `assigned`, `unassigned`; `financial_category.`
-`created`, `updated`; `financial_transaction.` `recorded`, `updated`, `posted`, `cancelled`. Entries hold IDs and field names:
-never amounts, names or account numbers.
+`created`, `updated`; `financial_transaction.` `recorded`, `reversal_recorded`, `updated`, `posted`, `cancelled`. Entries hold IDs and field names:
+never amounts, names, reasons or account numbers.
 
 ## Simultaneous work
 
 Posting locks the draft, then its accounts by ID, then the number series. `FinanceConcurrencyTest` proves with separate
-processes that two payments cannot spend the same money and that opposite transfers do not block each other.
+processes that two payments cannot spend the same money, opposite transfers do not block each other, and one draft,
+submission or reversal is not saved or posted twice.
 
 ## Milestone 6 Deployment Instructions
 
@@ -114,8 +164,9 @@ Run the commands where the owner role's credentials are configured, not on a pro
 php artisan migrate --database=pgsql_owner --force
 ```
 
-This runs `2026_12_27_000001` and `2026_12_28_000001`. The first fails, changing nothing, if a request holds money in
-another currency or a quantity that is not a number. Do not roll them back once accounts are in use: that deletes them.
+This runs `2026_12_27_000001`, `2026_12_28_000001` and `2026_12_29_000001`. The first fails, changing nothing, if a request holds money in
+another currency or a quantity that is not a number. Do not roll them back once accounts are in use: that deletes them. The third
+refuses to be rolled back while there are reversals of any organization.
 
 ```bash
 php artisan db:seed --class=PermissionSeeder --force
@@ -123,7 +174,7 @@ php artisan db:seed --class=PermissionSeeder --force
 
 Then assign the permissions to roles. At least two people are needed: one records and another posts.
 
-- [ ] `php artisan migrate:status --database=pgsql_owner` shows both as `Ran`.
+- [ ] `php artisan migrate:status --database=pgsql_owner` shows all three as `Ran`.
 - [ ] The query below returns 5 rows, all `t`.
 - [ ] A user with `financial_accounts.view` but no assignment gets an empty list from `GET /financial-accounts`.
 

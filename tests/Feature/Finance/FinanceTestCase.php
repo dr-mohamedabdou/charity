@@ -5,6 +5,7 @@ namespace Tests\Feature\Finance;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\Services\AccountService;
+use App\Domain\Finance\Services\ReversalService;
 use App\Domain\Finance\Services\TransactionService;
 use App\Domain\Identity\Models\User;
 use Illuminate\Support\Facades\DB;
@@ -91,6 +92,38 @@ abstract class FinanceTestCase extends BeneficiariesTestCase
         $this->withDatabaseTenant($this->tenantA, fn () => DB::table('financial_transactions')->insert($row));
 
         return $row['id'];
+    }
+
+    /** Input for income or an expense. */
+    protected function entry(string $type, FinancialAccount $account, string|int|float $amount, array $attributes = []): array
+    {
+        return [
+            'type' => $type, 'account_id' => $account->id, 'amount' => $amount, 'transaction_date' => '2026-06-10', 'category_id' => $this->category($type), 'method' => 'cash',
+            ...($account->branch_id === null ? ['branch_id' => null] : []), 'client_reference' => (string) Str::uuid(), ...$attributes,
+        ];
+    }
+
+    protected function transfer(FinancialAccount $source, FinancialAccount $destination, string|int|float $amount, array $attributes = []): array
+    {
+        return [
+            'source_account_id' => $source->id, 'destination_account_id' => $destination->id, 'amount' => $amount, 'transaction_date' => '2026-06-10',
+            'client_reference' => (string) Str::uuid(), ...$attributes,
+        ];
+    }
+
+    protected function reversal(string $kind = 'correction', array $attributes = []): array
+    {
+        return ['kind' => $kind, 'reason' => 'Invented', 'client_reference' => (string) Str::uuid(), ...$attributes];
+    }
+
+    protected function recorded(string $type, FinancialAccount $account, string|int|float $amount, array $attributes = [], ?User $actor = null): FinancialTransaction
+    {
+        return $this->act(TransactionService::class, 'record', $actor ?? $this->admin, $this->entry($type, $account, $amount, $attributes));
+    }
+
+    protected function reversed(FinancialTransaction $original, string $kind = 'correction', array $attributes = [], ?User $actor = null): FinancialTransaction
+    {
+        return $this->act(ReversalService::class, 'reverse', $actor ?? $this->admin, $original, $this->reversal($kind, $attributes));
     }
 
     /** Posts without the application and its checks. */

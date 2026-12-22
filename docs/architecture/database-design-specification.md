@@ -194,7 +194,7 @@ Who may use an account, now and before, with at most one custodian; and what hap
 Tenant-defined, for income or for expenses.
 
 ### `financial_transactions`
-One row per transaction: type (`income`, `expense`, `transfer`, `opening_balance`), status (`draft`, `posted`, `cancelled`), number, date, positive amount, currency, source and/or destination account, category, branch, description, reference, recorder and poster. A transfer has both accounts in the same row, so one side cannot exist without the other. The view `financial_movements` lists what each posted transaction did to each account.
+One row per transaction: type (`income`, `expense`, `transfer`, `opening_balance`), status (`draft`, `posted`, `cancelled`), number, date, positive amount, currency, source and/or destination account, category, branch, method, payer or payee, description, reference, recorder and poster. A reversal also has the original it reverses, a kind (`correction`, `refund`) and a reason. A transfer has both accounts in the same row, so one side cannot exist without the other. The view `financial_movements` lists what each posted transaction did to each account.
 
 These are operational account movements, **not double-entry journal lines**. Posted transactions are immutable; corrections use reversals. There are no separate tables for lines or expenses. Uploaded evidence will be managed through `documents`.
 

@@ -492,6 +492,7 @@ erDiagram
   FINANCIAL_ACCOUNTS |o--o{ FINANCIAL_TRANSACTIONS : source
   FINANCIAL_ACCOUNTS |o--o{ FINANCIAL_TRANSACTIONS : destination
   FINANCIAL_CATEGORIES |o--o{ FINANCIAL_TRANSACTIONS : categorizes
+  FINANCIAL_TRANSACTIONS |o--o{ FINANCIAL_TRANSACTIONS : reverses
   FINANCIAL_ACCOUNTS {
     uuid id PK
     uuid tenant_id FK
@@ -536,13 +537,19 @@ erDiagram
     uuid destination_account_id FK
     uuid category_id FK
     uuid branch_id FK
+    string method
+    string counterparty_name
+    uuid reverses_transaction_id FK
+    string reversal_kind
+    string reversal_reason
+    uuid client_reference
     int version
     uuid recorded_by_user_id FK
     uuid posted_by_user_id FK
   }
 ```
 
-A transfer has both accounts in one row. Balances are the sum of posted transactions and are not stored. This is not a general ledger.
+A transfer has both accounts in one row. A reversal has the same type and amount as its original and the opposite accounts; at most one that is not cancelled exists for each transaction. Balances are the sum of posted transactions and are not stored. This is not a general ledger.
 
 ## 10. Documents and audit
 

@@ -2,6 +2,8 @@
 
 namespace App\Domain\Finance;
 
+use App\Domain\Finance\Services\AccountService;
+
 enum TransactionType: string
 {
     case OpeningBalance = 'opening_balance';
@@ -9,9 +11,13 @@ enum TransactionType: string
     case Expense = 'expense';
     case Transfer = 'transfer';
 
-    /** Income at the counter may be posted by whoever received it. */
-    public function needsTwoPeople(): bool
+    public function recordingPermission(): string
     {
-        return $this !== self::Income;
+        return match ($this) {
+            self::OpeningBalance => AccountService::MANAGE,
+            self::Income => 'financial_transactions.record_income',
+            self::Expense => 'financial_transactions.record_expense',
+            self::Transfer => 'financial_transfers.record',
+        };
     }
 }

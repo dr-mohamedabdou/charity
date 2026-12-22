@@ -40,7 +40,8 @@ class DevelopmentIdentitySeeder extends Seeder
         ]],
         'accountant' => ['Accountant', [
             'financial_accounts.view', 'financial_accounts.view_balances', 'financial_accounts.manage', 'financial_accounts.oversee',
-            'financial_categories.manage', 'financial_transactions.view', 'financial_transactions.post', 'reports.view',
+            'financial_categories.manage', 'financial_transactions.view', 'financial_transactions.view_sensitive', 'financial_transactions.record_income',
+            'financial_transactions.record_expense', 'financial_transactions.post', 'financial_transactions.reverse', 'financial_transfers.record', 'reports.view',
         ]],
         'read-only' => ['Read Only', ['branches.view', 'families.view', 'beneficiaries.view', 'assistance_requests.view', 'reports.view']],
     ];

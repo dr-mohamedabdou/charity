@@ -2,8 +2,9 @@
 
 The rules are in [finance.md](../finance.md). This records the decisions behind them, approved 2026-12-22.
 
-Built in separate parts: 6.0 stricter assistance amounts, 6A accounts and posting, 6B income, expenses, transfers,
-reversals and closing, 6C payments of assistance, reports and setup, 6D documents.
+Built in separate parts: 6.0 stricter assistance amounts, 6A accounts and posting, 6B income, expenses, transfers and
+reversals, 6C closing of books, payments of assistance, reports and setup, 6D documents. Closing was first planned for 6B;
+it was not in the scope given for that part, and setup in 6C is the first thing that needs it.
 
 | Question | Decision |
 |---|---|
@@ -27,4 +28,11 @@ reversals and closing, 6C payments of assistance, reports and setup, 6D document
 - PostgreSQL checks limits when a transaction is posted, not when a draft is saved. A draft may therefore ask for more than
   the account holds.
 - The balance limit applies to the present balance, not to each past day.
+- A wrong opening balance and its replacement can be posted together. One after the other would be refused once some of the
+  money was spent, and the mistake could never be corrected.
+- The check of a posting can be postponed to the end of a transaction for this. It then refuses if it cannot see the
+  accounts, so changing the tenant in between does not avoid it.
+- Recording a transfer needs access to both accounts. A cashier who only reaches their own cashbox cannot record handing
+  money to the main account; someone who reaches both does.
+- A reversal's reason is shown only with `financial_transactions.view_sensitive`, because it can name people.
 - What an account manager typed as an account number is shortened in the account's history as well.

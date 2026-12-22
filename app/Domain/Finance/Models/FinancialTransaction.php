@@ -2,13 +2,17 @@
 
 namespace App\Domain\Finance\Models;
 
+use App\Domain\Assistance\Quantity;
+use App\Domain\Finance\PaymentMethod;
+use App\Domain\Finance\ReversalKind;
+use App\Domain\Finance\Services\ReversalService;
 use App\Domain\Finance\TransactionStatus;
 use App\Domain\Finance\TransactionType;
 use App\Domain\Tenancy\Models\BelongsToTenant;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 /** Money entering, leaving or moving between accounts. PostgreSQL refuses changes once it is posted. */
 class FinancialTransaction extends Model
@@ -20,20 +24,61 @@ class FinancialTransaction extends Model
 
     protected $guarded = ['*'];
 
-    protected $hidden = ['tenant_id'];
+    /** The last two can be personal; see FinancialTransactionController. */
+    protected $hidden = ['tenant_id', 'counterparty_name', 'reversal_reason'];
 
     protected function casts(): array
     {
         return [
-            'type' => TransactionType::class, 'status' => TransactionStatus::class, 'transaction_date' => 'date:Y-m-d',
+            'type' => TransactionType::class, 'status' => TransactionStatus::class, 'method' => PaymentMethod::class, 'reversal_kind' => ReversalKind::class, 'transaction_date' => 'date:Y-m-d',
             'amount' => 'decimal:2', 'posted_at' => 'datetime', 'cancelled_at' => 'datetime', 'created_at' => 'datetime',
         ];
     }
 
-    /** Always in the same order, so that locks are taken in the same order. */
+    /** The reversal of this transaction, posted or still a draft. There is at most one. */
+    public function reversal(): HasOne
+    {
+        return $this->hasOne(self::class, 'reverses_transaction_id')->where('status', '<>', TransactionStatus::Cancelled);
+    }
+
+    /** @return list<string> */
+    public function accountIds(): array
+    {
+        return array_values(array_filter([$this->source_account_id, $this->destination_account_id]));
+    }
+
     public function accounts(): Builder
     {
-        return FinancialAccount::whereKey(array_filter([$this->source_account_id, $this->destination_account_id]))->orderBy('id');
+        return FinancialAccount::whereKey($this->accountIds());
+    }
+
+    /** What it does to the account's balance, in hundredths. */
+    public function changeOf(FinancialAccount $account): int
+    {
+        return Quantity::hundredths($this->amount) * match ($account->id) {
+            $this->source_account_id => -1,
+            $this->destination_account_id => 1,
+            default => 0,
+        };
+    }
+
+    /** Income at the counter may be posted by whoever received it, but not its reversal. */
+    public function needsTwoPeople(): bool
+    {
+        return $this->type !== TransactionType::Income || $this->reverses_transaction_id !== null;
+    }
+
+    public function recordingPermission(): string
+    {
+        return $this->reverses_transaction_id === null ? $this->type->recordingPermission() : ReversalService::REVERSE;
+    }
+
+    /** The posted opening balance of an account, unless it was reversed. */
+    public function scopeStandingOpeningOf(Builder $query, string $accountId): void
+    {
+        $query->where('type', TransactionType::OpeningBalance)->where('status', TransactionStatus::Posted)->whereNull('reverses_transaction_id')
+            ->touching(FinancialAccount::whereKey($accountId))
+            ->whereDoesntHave('reversal', fn (Builder $reversal) => $reversal->where('status', TransactionStatus::Posted));
     }
 
     /** Transactions that touch any of the accounts. */
@@ -42,11 +87,5 @@ class FinancialTransaction extends Model
         $query->where(fn (Builder $either) => $either
             ->whereIn('source_account_id', $accounts->clone()->select('id'))
             ->orWhereIn('destination_account_id', $accounts->clone()->select('id')));
-    }
-
-    /** @return Collection<int, FinancialAccount> */
-    public function lockAccounts(): Collection
-    {
-        return $this->accounts()->lockForUpdate()->get();
     }
 }

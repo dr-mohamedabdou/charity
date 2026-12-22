@@ -158,9 +158,12 @@ Route::middleware('tenant')->group(function () {
         Route::controller(FinancialTransactionController::class)->prefix('/financial-transactions')->group(function () {
             Route::get('/', 'index')->middleware('can:financial_transactions.view');
             Route::get('/{transaction}', 'show')->middleware('can:financial_transactions.view');
+            Route::post('/', 'store');
             Route::patch('/{transaction}', 'update');
             Route::post('/{transaction}/post', 'post');
+            Route::post('/{transaction}/reverse', 'reverse');
             Route::post('/{transaction}/cancel', 'cancel');
         });
+        Route::post('/financial-transfers', [FinancialTransactionController::class, 'storeTransfer']);
     });
 });

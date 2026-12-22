@@ -8,16 +8,20 @@ use App\Domain\Identity\Services\AccessControl;
 use App\Domain\Identity\Services\SecurityLog;
 use App\Domain\SocialAssessment\Services\ChecksInput;
 use App\Domain\Tenancy\TenantContext;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Validator;
 
 abstract class FinanceService
 {
     use ChecksInput;
 
+    protected const ALREADY_SAVED = 'This transaction has already been saved.';
+
     public function __construct(
         protected readonly AccessControl $access,
         protected readonly TenantContext $context,
-        private readonly SecurityLog $log,
+        private readonly SecurityLog $securityLog,
     ) {}
 
     /** The account, locked so that its balance and status stay as they are. */
@@ -29,14 +33,39 @@ abstract class FinanceService
         return $account;
     }
 
+    /**
+     * Several accounts, always locked in the same order, so that opposite transfers do not block each other.
+     *
+     * @param  list<string>  $ids
+     * @return Collection<int, FinancialAccount>
+     */
+    protected function lockAccounts(User $actor, string $permission, array $ids): Collection
+    {
+        $accounts = FinancialAccount::whereKey($ids)->orderBy('id')->lockForUpdate()->get();
+        $this->ensure($accounts->count() === count($ids), 'account', 'Choose an existing account.');
+
+        return $accounts->each(fn (FinancialAccount $account) => Gate::forUser($actor)->authorize($permission, $account));
+    }
+
+    /** Chosen by the client, so that sending the same thing twice saves it once. */
+    protected function clientReference(array $attributes): string
+    {
+        return Validator::make($attributes, ['client_reference' => ['required', 'uuid']])->validate()['client_reference'];
+    }
+
+    protected function dateRules(): array
+    {
+        return ['date_format:Y-m-d', 'after:1900-01-01', "before_or_equal:{$this->today()}"];
+    }
+
     protected function today(): string
     {
         return now($this->context->current()->timezone)->toDateString();
     }
 
     /** IDs and field names only: never names, numbers of accounts or amounts. */
-    protected function record(string $event, User $actor, string $entityId, array $details = []): void
+    protected function log(string $event, User $actor, string $entityId, array $details = []): void
     {
-        $this->log->changed($event, ['actor_id' => $actor->id, 'entity_type' => strtok($event, '.'), 'entity_id' => $entityId, ...$details]);
+        $this->securityLog->changed($event, ['actor_id' => $actor->id, 'entity_type' => strtok($event, '.'), 'entity_id' => $entityId, ...$details]);
     }
 }

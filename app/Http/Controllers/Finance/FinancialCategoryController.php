@@ -15,7 +15,9 @@ class FinancialCategoryController extends Controller
 {
     public function index(Request $request): Collection
     {
-        abort_unless(Gate::forUser($request->user())->any([TransactionService::VIEW, 'financial_categories.manage']), 403);
+        abort_unless(Gate::forUser($request->user())->any([
+            TransactionService::VIEW, 'financial_categories.manage', 'financial_transactions.record_income', 'financial_transactions.record_expense',
+        ]), 403);
 
         return FinancialCategory::orderBy('direction')->orderBy('code')->get();
     }

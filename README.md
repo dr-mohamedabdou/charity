@@ -2,7 +2,7 @@
 
 A multi-tenant platform for independent charities: Laravel 13, PHP 8.3+ and PostgreSQL.
 
-**Status:** Milestone 5 of 7, with the first part of Milestone 6 (finance): tenant isolation, access management, families and beneficiaries, social
+**Status:** Milestone 5 of 7, with the first parts of Milestone 6 (finance, not ready for real money): tenant isolation, access management, families and beneficiaries, social
 assessments, classifications, eligibility, assistance requests, approvals and distribution. There are no user-facing pages yet.
 
 - [Setup](docs/implementation/milestone-1-setup.md)

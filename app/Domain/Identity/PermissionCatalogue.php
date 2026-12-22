@@ -64,7 +64,12 @@ final class PermissionCatalogue
         'financial_accounts.oversee' => 'Reach every account in one\'s branches without being assigned to it',
         'financial_categories.manage' => 'Manage categories of income and expenses',
         'financial_transactions.view' => 'View the transactions of one\'s accounts',
+        'financial_transactions.view_sensitive' => 'View names of payers and payees, and reasons for reversals',
+        'financial_transactions.record_income' => 'Record income in one\'s accounts',
+        'financial_transactions.record_expense' => 'Record expenses from one\'s accounts',
         'financial_transactions.post' => 'Post or cancel transactions that others recorded',
+        'financial_transactions.reverse' => 'Record reversals of posted transactions',
+        'financial_transfers.record' => 'Record transfers between one\'s accounts',
 
         // Reserved for later milestones; nothing checks this yet.
         'reports.view' => 'View reports',

@@ -5,6 +5,7 @@ namespace Tests\Feature\Finance;
 use App\Domain\Finance\Models\FinancialAccount;
 use Closure;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Tests\Feature\RunsConcurrently;
 
 /** Truly simultaneous work, each in its own PHP process or database session. */
@@ -71,6 +72,76 @@ class FinanceConcurrencyTest extends FinanceTestCase
         pg_query($posting, 'commit');
         $this->assertSame('refused', $this->outcome($process));
         $this->assertTrue($this->fresh($box)->is_active);
+    }
+
+    public function test_a_draft_is_posted_once(): void
+    {
+        $box = $this->account();
+        $draft = $this->draft(null, $box, 5);
+        $this->admin = $this->poster;
+        $this->assertSame(['done', 'refused'], $this->together($box, fn () => [$this->startProcess('post-transaction', $draft, '1'), $this->startProcess('post-transaction', $draft, '1')]));
+        $this->assertSame(500, $this->balance($box));
+    }
+
+    public function test_a_submission_sent_twice_is_saved_once(): void
+    {
+        $box = $this->account();
+        $entry = json_encode($this->entry('income', $box, 5));
+        $this->assertSame(['done', 'refused'], $this->together($box, fn () => [$this->startProcess('record-income', $entry, ''), $this->startProcess('record-income', $entry, '')]));
+        $this->withDatabaseTenant($this->tenantA, fn () => $this->assertSame(1, DB::table('financial_transactions')->count()));
+    }
+
+    public function test_a_transaction_is_reversed_once(): void
+    {
+        $box = $this->account();
+        $income = $this->draft(null, $box, 5);
+        $this->postDirectly($income);
+        $this->assertSame(['done', 'refused'], $this->together($box, fn () => array_map(fn () => $this->startProcess('reverse-transaction', $income, (string) Str::uuid()), [1, 2])));
+
+        // PostgreSQL alone refuses the second as well.
+        $other = $this->draft(null, $box, 5);
+        $this->postDirectly($other);
+        $sql = "insert into financial_transactions (tenant_id, type, transaction_date, amount, currency, source_account_id, category_id, branch_id, client_reference, recorded_by_user_id, reverses_transaction_id, reversal_kind, reversal_reason)
+            select tenant_id, type, transaction_date, amount, currency, destination_account_id, category_id, branch_id, gen_random_uuid(), recorded_by_user_id, id, 'correction', 'x' from financial_transactions where id = $1";
+        [$first, $second] = [$this->connect(), $this->connect()];
+        pg_query_params($first, $sql, [$other]);
+        pg_send_query_params($second, $sql, [$other]);
+        $this->waitUntilBlocked(1);
+        pg_query($first, 'commit');
+        $this->assertSame('23505', pg_result_error_field(pg_get_result($second), PGSQL_DIAG_SQLSTATE));
+        pg_close($second);
+    }
+
+    public function test_money_is_not_spent_while_its_receipt_is_reversed(): void
+    {
+        $box = $this->account();
+        $income = $this->recorded('income', $box, 100, ['transaction_date' => '2026-06-01']);
+        $this->postDirectly($income->id);
+        $drafts = [$this->reversed($income)->id, $this->payment($box, 60)];
+        $this->admin = $this->poster;
+        $this->assertSame(['done', 'refused'], $this->together($box, fn () => array_map(fn ($id) => $this->startProcess('post-transaction', $id, '1'), $drafts)));
+        $this->assertContains($this->balance($box), [0, 4000]);
+    }
+
+    public function test_many_postings_at_once_keep_every_balance_and_number(): void
+    {
+        $accounts = [$this->account('ONE'), $this->account('TWO')];
+        foreach ($accounts as $account) {
+            $this->post100($account);
+        }
+        $drafts = [];
+        foreach (range(1, 4) as $i) {
+            array_push($drafts, $this->draft($accounts[0], $accounts[1], 10 * $i), $this->draft($accounts[1], $accounts[0], 7 * $i));
+        }
+        $this->admin = $this->poster;
+        $this->assertSame(array_fill(0, 8, 'done'), $this->together($accounts[0], fn () => array_map(fn ($id) => $this->startProcess('post-transaction', $id, '1'), $drafts)));
+        $this->assertSame([10000 - 10000 + 7000, 10000 + 10000 - 7000], array_map($this->balance(...), $accounts));
+        $this->withDatabaseTenant($this->tenantA, fn () => $this->assertSame(range(1, 10), DB::table('financial_transactions')->orderBy('transaction_number')->pluck('transaction_number')->all()));
+    }
+
+    private function post100(FinancialAccount $account): void
+    {
+        $this->postDraft($this->opening($account, 100));
     }
 
     /** Plain queries, which take none of the application's locks. */

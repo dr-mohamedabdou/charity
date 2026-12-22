@@ -71,7 +71,7 @@ class FinanceIsolationTest extends FinanceTestCase
             'financial_account_events' => ['financial_account_id > financial_accounts', 'actor_user_id > users'],
             'financial_categories' => [],
             'financial_transactions' => ['source_account_id, currency > financial_accounts', 'destination_account_id, currency > financial_accounts', 'category_id, type > financial_categories',
-                'branch_id > branches', 'recorded_by_user_id > users', 'posted_by_user_id > users', 'cancelled_by_user_id > users'],
+                'reverses_transaction_id, type, amount, currency > financial_transactions', 'branch_id > branches', 'recorded_by_user_id > users', 'posted_by_user_id > users', 'cancelled_by_user_id > users'],
         ] as $table => $keys) {
             array_push($expected, ...array_map(fn ($key) => "{$table}: , {$key}", $keys));
         }
@@ -114,6 +114,11 @@ class FinanceIsolationTest extends FinanceTestCase
             [self::CHECK, 'financial_transactions', [...$transfer, 'source_account_id' => null]],
             [self::CHECK, 'financial_transactions', [...$transfer, 'destination_account_id' => $account['id']]],
             [self::CHECK, 'financial_transactions', [...$transfer, 'branch_id' => $this->branches['A1']]],
+            [self::CHECK, 'financial_transactions', ['method' => 'x']],
+            [self::CHECK, 'financial_transactions', [...$transfer, 'method' => 'cash']],
+            [self::CHECK, 'financial_transactions', [...$opening, 'counterparty_name' => 'x']],
+            [self::CHECK, 'financial_transactions', ['reversal_kind' => 'correction']],
+            [self::CHECK, 'financial_transactions', ['reversal_reason' => 'x']],
             [self::CHECK, 'financial_transactions', [...$opening, 'source_account_id' => $other]],
             [self::CHECK, 'financial_transactions', [...$opening, 'branch_id' => $this->branches['A1']]],
             [self::FOREIGN_KEY_VIOLATION, 'financial_transactions', [...$expense, 'category_id' => $income['category_id']]],
@@ -144,7 +149,7 @@ class FinanceIsolationTest extends FinanceTestCase
             'financial_account_assignments' => 'ended_at ended_by_user_id',
             'financial_accounts' => 'account_number allows_overdraft bank_name is_active name updated_at',
             'financial_categories' => 'is_active name updated_at',
-            'financial_transactions' => 'amount branch_id cancelled_at cancelled_by_user_id category_id description destination_account_id posted_at posted_by_user_id reference source_account_id status transaction_date transaction_number updated_at version',
+            'financial_transactions' => 'amount branch_id cancelled_at cancelled_by_user_id category_id counterparty_name description destination_account_id method posted_at posted_by_user_id reference source_account_id status transaction_date transaction_number updated_at version',
         ], $granted('UPDATE'));
         $this->assertSame([], DB::table('information_schema.role_table_grants')->where('grantee', DB::getConfig('username'))
             ->where('table_name', 'like', 'financial%')->whereIn('privilege_type', ['DELETE', 'TRUNCATE'])->pluck('table_name')->all());
@@ -168,7 +173,7 @@ class FinanceIsolationTest extends FinanceTestCase
         // Nothing is edited in the act of posting, and a status comes with who and when.
         $draft = $this->draft(null, $box, 5);
         $posting = ['status' => 'posted', 'transaction_number' => 99, 'posted_at' => now(), 'posted_by_user_id' => $this->poster->id];
-        foreach ([['amount' => 6], ['transaction_date' => '2026-06-09'], ['destination_account_id' => $this->account('I')->id], ['description' => 'x'], ['version' => 2], ['posted_at' => null], ['transaction_number' => null],
+        foreach ([['amount' => 6], ['transaction_date' => '2026-06-09'], ['destination_account_id' => $this->account('I')->id], ['description' => 'x'], ['method' => 'cash'], ['counterparty_name' => 'x'], ['version' => 2], ['posted_at' => null], ['transaction_number' => null],
             ['cancelled_at' => now(), 'cancelled_by_user_id' => $this->admin->id], ['status' => 'x']] as $values) {
             $this->assertSqlState(self::CHECK, $update($draft, [...$posting, ...$values]));
         }
@@ -182,6 +187,97 @@ class FinanceIsolationTest extends FinanceTestCase
         })();
         $second = $this->assignTo($box, $this->poster);
         $this->assertSqlState(self::CHECK, $this->inA(fn () => DB::table('financial_account_assignments')->where('id', $second->id)->update(['ended_at' => now()])));
+    }
+
+    public function test_a_reversal_mirrors_its_original(): void
+    {
+        [$box, $other] = [$this->account('M1'), $this->account('M2')];
+        $foreign = $this->account('M3', ['branch_id' => $this->branches['A2']]);
+        $income = $this->draft(null, $box, 5);
+        $reversing = fn (array $values = []) => fn () => $this->draft($box, null, 5, ['type' => 'income', 'category_id' => $this->category('income'), 'branch_id' => $this->branches['A1'],
+            'reverses_transaction_id' => $income, 'reversal_kind' => 'correction', 'reversal_reason' => 'x', ...$values]);
+        $refund = ['reversal_kind' => 'refund'];
+
+        // Only something that was posted.
+        $this->assertSqlState(self::CHECK, $reversing());
+        $this->postDirectly($income);
+
+        foreach ([
+            [self::CHECK, ['reversal_kind' => 'x']], [self::CHECK, ['reversal_reason' => null]], [self::CHECK, ['method' => 'cash']], [self::CHECK, ['counterparty_name' => 'x']],
+            [self::CHECK, ['transaction_date' => '2026-06-09']], [self::CHECK, [...$refund, 'transaction_date' => '2026-06-09']],
+            [self::CHECK, ['branch_id' => $this->branches['A2']]], [self::CHECK, ['branch_id' => null]],
+            [self::CHECK, ['source_account_id' => $other->id]], [self::CHECK, [...$refund, 'source_account_id' => $foreign->id]],
+            [self::CHECK, ['source_account_id' => null, 'destination_account_id' => $box->id]],
+            [self::CHECK, [...$refund, 'source_account_id' => null, 'destination_account_id' => $box->id]],
+            [self::CHECK, ['category_id' => $this->withDatabaseTenant($this->tenantA, fn () => DB::table('financial_categories')->where('code', 'FIXED')->value('id'))]],
+            [self::FOREIGN_KEY_VIOLATION, ['amount' => 4]], [self::FOREIGN_KEY_VIOLATION, ['amount' => 6]],
+            [self::CHECK, ['reverses_transaction_id' => $this->b['financial_transactions']['id']]],
+        ] as $i => [$state, $values]) {
+            try {
+                $this->assertSqlState($state, $reversing($values));
+            } catch (\Throwable $e) {
+                $this->fail("Row {$i}: {$e->getMessage()}");
+            }
+        }
+
+        $reversal = $reversing([...$refund, 'source_account_id' => $other->id])();
+        $this->assertSqlState(self::UNIQUE_VIOLATION, $reversing());
+        // What it reverses is fixed.
+        foreach (['reverses_transaction_id' => null, 'reversal_kind' => 'correction', 'reversal_reason' => 'y'] as $column => $value) {
+            $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, $this->inA(fn () => DB::table('financial_transactions')->where('id', $reversal)->update([$column => $value])));
+        }
+        $this->inA(fn () => DB::table('financial_transactions')->where('id', $reversal)->update(['status' => 'cancelled', 'cancelled_at' => now(), 'cancelled_by_user_id' => $this->admin->id]))();
+        $second = $reversing()();
+        // Reversing income needs two people, even though income does not.
+        $this->assertSqlState(self::CHECK, fn () => $this->postDirectly($second, $this->admin));
+        $this->postDirectly($second);
+        $this->assertSqlState(self::CHECK, fn () => $this->draft(null, $box, 5, ['branch_id' => $this->branches['A1'], 'reverses_transaction_id' => $second, 'reversal_kind' => 'correction', 'reversal_reason' => 'x']));
+
+        // Between accounts of the organization, so that no rule about branches applies.
+        [$box, $other] = [$this->account('O1', ['branch_id' => null]), $this->account('O2', ['branch_id' => null])];
+        $transfer = $this->draft($box, $other, 5);
+        $this->postDirectly($this->draft(null, $box, 5));
+        $this->postDirectly($transfer);
+        $this->assertSqlState(self::CHECK, fn () => $this->draft($other, $box, 5, ['reverses_transaction_id' => $transfer, ...$refund, 'reversal_reason' => 'x']));
+        $this->assertSqlState(self::CHECK, fn () => $this->draft($box, $other, 5, ['reverses_transaction_id' => $transfer, 'reversal_kind' => 'correction', 'reversal_reason' => 'x']));
+        $back = $this->draft($other, $box, 5, ['reverses_transaction_id' => $transfer, 'reversal_kind' => 'correction', 'reversal_reason' => 'x']);
+        $this->postDirectly($back);
+        $this->assertSqlState(self::CHECK, fn () => $this->draft($box, $other, 5, ['reverses_transaction_id' => $back, 'reversal_kind' => 'correction', 'reversal_reason' => 'x']));
+    }
+
+    public function test_reversals_cannot_be_lost_by_rolling_back(): void
+    {
+        [$box, $other] = [$this->account('R1'), $this->account('R2')];
+        $this->postDirectly($this->draft(null, $box, 5));
+        $transfer = $this->draft($box, $other, 5);
+        $this->postDirectly($transfer);
+        $this->draft($other, $box, 5, ['reverses_transaction_id' => $transfer, 'reversal_kind' => 'correction', 'reversal_reason' => 'x']);
+        $migration = require database_path('migrations/2026_12_29_000001_add_income_expenses_transfers_and_reversals.php');
+
+        $default = DB::getDefaultConnection();
+        DB::setDefaultConnection('pgsql_owner');
+        try {
+            $this->assertSqlState(self::CHECK, fn () => DB::transaction(fn () => $migration->down()));
+        } finally {
+            DB::setDefaultConnection($default);
+        }
+    }
+
+    public function test_postponing_the_check_of_a_posting_does_not_avoid_it(): void
+    {
+        $box = $this->account('P');
+        $draft = $this->draft($box, null, 5);
+        $posting = fn (?Tenant $atTheEnd) => fn () => $this->withDatabaseTenant($this->tenantA, function () use ($draft, $atTheEnd) {
+            DB::statement('set constraints all deferred');
+            DB::table('financial_transactions')->where('id', $draft)->update(['status' => 'posted', 'transaction_number' => 50, 'posted_at' => now(), 'posted_by_user_id' => $this->poster->id]);
+            DB::select("select set_config('app.current_tenant_id', ?, true)", [$atTheEnd?->id ?? '']);
+            DB::statement('set constraints all immediate');
+        });
+
+        foreach ([$this->tenantA, $this->tenantB, null] as $tenant) {
+            $this->assertSqlState(self::CHECK, $posting($tenant));
+        }
+        $this->assertSame(0, $this->balance($box));
     }
 
     public function test_an_account_ends_only_when_it_is_empty_and_then_takes_nothing(): void

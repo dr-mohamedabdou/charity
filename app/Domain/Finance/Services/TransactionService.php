@@ -4,14 +4,18 @@ namespace App\Domain\Finance\Services;
 
 use App\Domain\Assistance\Quantity;
 use App\Domain\Finance\Models\FinancialAccount;
+use App\Domain\Finance\Models\FinancialCategory;
 use App\Domain\Finance\Models\FinancialTransaction;
+use App\Domain\Finance\PaymentMethod;
 use App\Domain\Finance\TransactionStatus;
 use App\Domain\Finance\TransactionType;
 use App\Domain\Identity\Models\User;
+use App\Domain\Tenancy\Models\Branch;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 
 /**
  * Drafts and posting. PostgreSQL checks posting as well, whoever does it; the checks here give
@@ -21,6 +25,8 @@ class TransactionService extends FinanceService
 {
     public const VIEW = 'financial_transactions.view';
 
+    public const VIEW_SENSITIVE = 'financial_transactions.view_sensitive';
+
     public const POST = 'financial_transactions.post';
 
     private const CHANGED = 'The transaction was changed by someone else. Reload and try again.';
@@ -28,20 +34,21 @@ class TransactionService extends FinanceService
     /** What an account held when its records here begin. Someone else posts it. */
     public function recordOpeningBalance(User $actor, FinancialAccount $account, array $attributes): FinancialTransaction
     {
-        return $this->transaction(function () use ($actor, $account, $attributes) {
-            $account = $this->lockAccount($actor, AccountService::MANAGE, $account);
-            $this->ensure($account->is_active, 'account', 'This account is not active.');
-            $data = Validator::make($attributes, [...$this->openingRules($account), 'client_reference' => ['required', 'uuid']])->validate();
+        return $this->store($actor, TransactionType::OpeningBalance, $attributes, $account);
+    }
 
-            $transaction = new FinancialTransaction;
-            $transaction->forceFill([
-                ...$this->openingFields($account, $data), 'client_reference' => $data['client_reference'],
-                'type' => TransactionType::OpeningBalance, 'currency' => $account->currency, 'recorded_by_user_id' => $actor->id,
-            ])->save();
-            $this->record('financial_transaction.recorded', $actor, $transaction->id);
+    /** Income or an expense, by the type given. */
+    public function record(User $actor, array $attributes): FinancialTransaction
+    {
+        $type = Validator::make($attributes, ['type' => ['required', Rule::in([TransactionType::Income->value, TransactionType::Expense->value])]])->validate()['type'];
 
-            return $transaction->refresh();
-        }, 'client_reference', 'This transaction has already been saved.');
+        return $this->store($actor, TransactionType::from($type), $attributes);
+    }
+
+    /** One row holds both sides, so neither account can change without the other. */
+    public function recordTransfer(User $actor, array $attributes): FinancialTransaction
+    {
+        return $this->store($actor, TransactionType::Transfer, $attributes);
     }
 
     /** Only by whoever recorded it, so that the person who posts it is always someone else. */
@@ -49,45 +56,66 @@ class TransactionService extends FinanceService
     {
         return $this->transaction(function () use ($actor, $transaction, $attributes) {
             $transaction = $this->lockDraft($transaction);
-            $account = $this->lockAccount($actor, AccountService::MANAGE, $transaction->accounts()->firstOrFail());
+            $current = $transaction->accounts()->get()->each(fn (FinancialAccount $account) => Gate::forUser($actor)->authorize($transaction->recordingPermission(), $account));
 
             if ($transaction->recorded_by_user_id !== $actor->id) {
                 throw new AuthorizationException('Only the person who recorded this can edit it. Cancel it instead.');
             }
 
-            $transaction->forceFill($this->openingFields($account, Validator::make($attributes, $this->openingRules($account))->validate()));
+            $this->ensure($transaction->reverses_transaction_id === null, 'status', 'A reversal cannot be edited. Cancel it and record another.');
+            $opening = $transaction->type === TransactionType::OpeningBalance ? $current->first() : null;
+            $transaction->forceFill($this->fields($actor, $transaction->type, $attributes, $opening, $transaction->category_id));
 
             if ($transaction->isDirty()) {
                 $fields = array_keys($transaction->getDirty());
                 $transaction->forceFill(['version' => $transaction->version + 1])->save();
-                $this->record('financial_transaction.updated', $actor, $transaction->id, ['fields' => $fields]);
+                $this->log('financial_transaction.updated', $actor, $transaction->id, ['fields' => $fields]);
             }
 
             return $transaction->refresh();
         }, 'status', self::CHANGED);
     }
 
-    /** Makes a draft count. The version is named, so that nobody posts something they have not seen. */
+    /**
+     * Makes a draft count. The version is named, so that nobody posts something they have not seen.
+     *
+     * A corrected opening balance names the reversal of the wrong one, and both are posted together.
+     * One after the other would be refused if some of the money was already spent.
+     */
     public function post(User $actor, FinancialTransaction $transaction, array $attributes): FinancialTransaction
     {
         return $this->transaction(function () use ($actor, $transaction, $attributes) {
+            $data = Validator::make($attributes, ['version' => ['required', 'integer'], 'with_reversal_id' => ['nullable', 'uuid']])->validate();
             $transaction = $this->lockDraft($transaction);
-            $accounts = $transaction->lockAccounts();
-            $accounts->each(fn (FinancialAccount $account) => Gate::forUser($actor)->authorize(self::POST, $account));
+            $accounts = $this->lockAccounts($actor, self::POST, $transaction->accountIds());
+            $this->ensure((int) $data['version'] === $transaction->version, 'version', self::CHANGED);
+            $reversal = isset($data['with_reversal_id']) ? $this->lockReversedOpening($transaction, $data['with_reversal_id']) : null;
+            $drafts = array_values(array_filter([$reversal, $transaction]));
 
-            if ($transaction->type->needsTwoPeople() && $transaction->recorded_by_user_id === $actor->id) {
-                throw new AuthorizationException('Someone else must post what you recorded.');
+            foreach ($drafts as $draft) {
+                if ($draft->needsTwoPeople() && $draft->recorded_by_user_id === $actor->id) {
+                    throw new AuthorizationException('Someone else must post what you recorded.');
+                }
             }
 
-            $version = Validator::make($attributes, ['version' => ['required', 'integer']])->validate()['version'];
-            $this->ensure((int) $version === $transaction->version, 'version', self::CHANGED);
-            $accounts->each(fn (FinancialAccount $account) => $this->ensureCanTake($transaction, $account));
+            $accounts->each(fn (FinancialAccount $account) => $this->ensureCanTake($account, $transaction, $reversal));
 
-            $transaction->forceFill([
-                'status' => TransactionStatus::Posted, 'transaction_number' => $this->nextNumber($transaction),
-                'posted_by_user_id' => $actor->id, 'posted_at' => now(),
-            ])->save();
-            $this->record('financial_transaction.posted', $actor, $transaction->id);
+            if ($reversal !== null) {
+                DB::statement('set constraints financial_transactions_posting deferred');
+            }
+
+            foreach ($drafts as $draft) {
+                $draft->forceFill([
+                    'status' => TransactionStatus::Posted, 'transaction_number' => $this->nextNumber($draft),
+                    'posted_by_user_id' => $actor->id, 'posted_at' => now(),
+                ])->save();
+                $this->log('financial_transaction.posted', $actor, $draft->id);
+            }
+
+            // Checks both now, not when the request ends.
+            if ($reversal !== null) {
+                DB::statement('set constraints financial_transactions_posting immediate');
+            }
 
             return $transaction->refresh();
         }, 'status', self::CHANGED);
@@ -98,16 +126,88 @@ class TransactionService extends FinanceService
     {
         return $this->transaction(function () use ($actor, $transaction) {
             $transaction = $this->lockDraft($transaction);
-
-            foreach ($transaction->accounts()->get() as $account) {
-                Gate::forUser($actor)->authorize($transaction->recorded_by_user_id === $actor->id ? AccountService::MANAGE : self::POST, $account);
-            }
+            $permission = $transaction->recorded_by_user_id === $actor->id ? $transaction->recordingPermission() : self::POST;
+            $transaction->accounts()->get()->each(fn (FinancialAccount $account) => Gate::forUser($actor)->authorize($permission, $account));
 
             $transaction->forceFill(['status' => TransactionStatus::Cancelled, 'cancelled_by_user_id' => $actor->id, 'cancelled_at' => now()])->save();
-            $this->record('financial_transaction.cancelled', $actor, $transaction->id);
+            $this->log('financial_transaction.cancelled', $actor, $transaction->id);
 
             return $transaction->refresh();
         }, 'status', self::CHANGED);
+    }
+
+    private function store(User $actor, TransactionType $type, array $attributes, ?FinancialAccount $account = null): FinancialTransaction
+    {
+        Gate::forUser($actor)->authorize($type->recordingPermission());
+
+        return $this->transaction(function () use ($actor, $type, $attributes, $account) {
+            $fields = $this->fields($actor, $type, $attributes, $account);
+            $transaction = new FinancialTransaction;
+            $transaction->forceFill([
+                ...$fields, 'client_reference' => $this->clientReference($attributes), 'type' => $type,
+                'currency' => $this->context->current()->currency_code, 'recorded_by_user_id' => $actor->id,
+            ])->save();
+            $this->log('financial_transaction.recorded', $actor, $transaction->id);
+
+            return $transaction->refresh();
+        }, 'client_reference', self::ALREADY_SAVED);
+    }
+
+    /** Checks the input, and locks the accounts that it names after checking that the actor may use them. */
+    private function fields(User $actor, TransactionType $type, array $attributes, ?FinancialAccount $account, ?string $presentCategory = null): array
+    {
+        $names = match ($type) {
+            TransactionType::OpeningBalance => [],
+            TransactionType::Transfer => ['source_account_id', 'destination_account_id'],
+            default => ['account_id'],
+        };
+        $ids = $account !== null ? [$account->id] : array_values(Validator::make($attributes, array_fill_keys($names, ['required', 'uuid']))->validate());
+        $ids = array_map(strtolower(...), $ids);
+        $this->ensure(count(array_unique($ids)) === count($ids), 'destination_account_id', 'Choose two different accounts.');
+        $accounts = $this->lockAccounts($actor, $type->recordingPermission(), $ids);
+        $accounts->each(fn (FinancialAccount $account) => $this->ensure($account->is_active, 'account', 'This account is not active.'));
+
+        $data = Validator::make($attributes, [
+            'amount' => ['required', ...Quantity::rules()],
+            'transaction_date' => ['required', ...$this->dateRules()],
+            'description' => ['nullable', 'string', 'max:500'],
+            'reference' => ['nullable', 'string', 'max:100'],
+            ...match ($type) {
+                TransactionType::OpeningBalance => ['is_overdrawn' => $accounts[0]->allows_overdraft ? ['sometimes', 'required', 'boolean'] : ['sometimes', 'required', 'declined']],
+                TransactionType::Transfer => [],
+                default => $this->categorizedRules($accounts[0]),
+            },
+        ])->validate();
+        $common = array_intersect_key($data, array_flip(['amount', 'transaction_date', 'description', 'reference']));
+
+        if ($type === TransactionType::Transfer) {
+            return [...$common, 'source_account_id' => $ids[0], 'destination_account_id' => $ids[1]];
+        }
+
+        $leaves = $type === TransactionType::Expense || filter_var($data['is_overdrawn'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $common += ['source_account_id' => $leaves ? $ids[0] : null, 'destination_account_id' => $leaves ? null : $ids[0]];
+
+        if ($type === TransactionType::OpeningBalance) {
+            return $common;
+        }
+
+        $category = FinancialCategory::where('direction', $type->value)->find($data['category_id']);
+        $this->ensure($category !== null && ($category->is_active || $category->id === $presentCategory), 'category_id', "Choose an active category of {$type->value}.");
+        $branch = $accounts[0]->branch_id ?? $data['branch_id'];
+        $this->ensure($branch === null || $accounts[0]->branch_id !== null || Branch::active()->whereKey($branch)->exists(), 'branch_id', 'Choose an active branch.');
+
+        return [...$common, ...array_intersect_key($data, ['method' => 1, 'counterparty_name' => 1]), 'category_id' => $category->id, 'branch_id' => $branch];
+    }
+
+    private function categorizedRules(FinancialAccount $account): array
+    {
+        return [
+            'category_id' => ['required', 'uuid'],
+            'method' => ['required', Rule::enum(PaymentMethod::class)->only(PaymentMethod::for($account->type))],
+            'counterparty_name' => ['nullable', 'string', 'max:255'],
+            // Named for an account of the whole organization, even if null, so that it is not forgotten.
+            'branch_id' => $account->branch_id === null ? ['present', 'nullable', 'uuid'] : ['nullable', Rule::in([$account->branch_id])],
+        ];
     }
 
     private function lockDraft(FinancialTransaction $transaction): FinancialTransaction
@@ -119,44 +219,36 @@ class TransactionService extends FinanceService
         return $draft;
     }
 
-    private function ensureCanTake(FinancialTransaction $transaction, FinancialAccount $account): void
+    /** The draft that reverses the opening balance which the transaction replaces. */
+    private function lockReversedOpening(FinancialTransaction $transaction, string $reversalId): FinancialTransaction
+    {
+        $standing = $transaction->type === TransactionType::OpeningBalance && $transaction->reverses_transaction_id === null
+            ? FinancialTransaction::standingOpeningOf($transaction->accountIds()[0])->first() : null;
+        $reversal = $standing === null ? null : FinancialTransaction::whereKey($reversalId)->where('status', TransactionStatus::Draft)
+            ->where('reverses_transaction_id', $standing->id)->lockForUpdate()->first();
+        $this->ensure($reversal !== null, 'with_reversal_id', 'Choose the draft that reverses the present opening balance of this account.');
+
+        return $reversal;
+    }
+
+    private function ensureCanTake(FinancialAccount $account, FinancialTransaction $transaction, ?FinancialTransaction $reversal): void
     {
         $this->ensure($account->is_active, 'account', 'This account is not active.');
         $date = $transaction->transaction_date->toDateString();
-        $posted = fn () => DB::table('financial_movements')->where('financial_account_id', $account->id);
+        $isOpening = $transaction->type === TransactionType::OpeningBalance;
 
-        if ($transaction->type === TransactionType::OpeningBalance) {
-            $this->ensure($posted()->where('type', 'opening_balance')->doesntExist(), 'type', 'This account already has an opening balance.');
-            $this->ensure($posted()->where('transaction_date', '<', $date)->doesntExist(), 'transaction_date', 'There are transactions before this date.');
-        } else {
-            $this->ensure($posted()->where('type', 'opening_balance')->where('transaction_date', '>', $date)->doesntExist(),
+        if ($isOpening && $transaction->reverses_transaction_id === null) {
+            $this->ensure($reversal !== null || FinancialTransaction::standingOpeningOf($account->id)->doesntExist(),
+                'type', 'This account already has an opening balance. Post this together with a reversal of it.');
+            $this->ensure(DB::table('financial_movements')->where('financial_account_id', $account->id)
+                ->where('type', '<>', 'opening_balance')->where('transaction_date', '<', $date)->doesntExist(), 'transaction_date', 'There are transactions before this date.');
+        } elseif (! $isOpening) {
+            $this->ensure(FinancialTransaction::standingOpeningOf($account->id)->where('transaction_date', '>', $date)->doesntExist(),
                 'transaction_date', 'The date must not be before the opening balance.');
         }
 
-        $this->ensure($account->id !== $transaction->source_account_id || $account->allows_overdraft
-            || $account->balance() >= Quantity::hundredths($transaction->amount), 'amount', 'The account does not hold enough money.');
-    }
-
-    private function openingRules(FinancialAccount $account): array
-    {
-        return [
-            'amount' => ['required', ...Quantity::rules()],
-            'transaction_date' => ['required', 'date_format:Y-m-d', 'after:1900-01-01', "before_or_equal:{$this->today()}"],
-            'is_overdrawn' => $account->allows_overdraft ? ['sometimes', 'required', 'boolean'] : ['sometimes', 'required', 'declined'],
-            'description' => ['nullable', 'string', 'max:500'],
-            'reference' => ['nullable', 'string', 'max:100'],
-        ];
-    }
-
-    private function openingFields(FinancialAccount $account, array $data): array
-    {
-        $isOverdrawn = filter_var($data['is_overdrawn'] ?? false, FILTER_VALIDATE_BOOLEAN);
-
-        return [
-            ...array_intersect_key($data, ['amount' => 1, 'transaction_date' => 1, 'description' => 1, 'reference' => 1]),
-            'source_account_id' => $isOverdrawn ? $account->id : null,
-            'destination_account_id' => $isOverdrawn ? null : $account->id,
-        ];
+        $change = $transaction->changeOf($account) + ($reversal?->changeOf($account) ?? 0);
+        $this->ensure($change >= 0 || $account->allows_overdraft || $account->balance() + $change >= 0, 'amount', 'The account does not hold enough money.');
     }
 
     /** The lock is held until the end of the request, so numbers neither repeat nor skip. */

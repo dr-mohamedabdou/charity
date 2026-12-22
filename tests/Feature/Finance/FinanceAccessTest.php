@@ -142,6 +142,76 @@ class FinanceAccessTest extends FinanceTestCase
         $this->send($this->poster, 'GET', '/financial-transactions?status=x')->assertUnprocessable();
     }
 
+    public function test_recording_needs_access_to_every_account_involved(): void
+    {
+        [$mine, $other] = [$this->account('MINE'), $this->account('OTHER')];
+        $cashier = $this->createUser($this->tenantA, 'cashier@a.test', $this->without('financial_accounts.oversee', 'financial_transactions.view_sensitive', 'financial_accounts.manage'), ['A1']);
+        $this->assignTo($mine, $cashier);
+        $income = $this->send($cashier, 'POST', '/financial-transactions', $this->entry('income', $mine, 100, ['counterparty_name' => 'Secret giver']))->assertCreated()
+            ->assertJson(['status' => 'draft', 'is_reversed' => false, 'reversal' => null])->assertJsonMissingPath('counterparty_name')->json('id');
+        // Received and posted at the counter by one person.
+        $this->send($cashier, 'POST', "/financial-transactions/{$income}/post", ['version' => 1])->assertOk()->assertJson(['status' => 'posted']);
+
+        $refused = [
+            ['/financial-transactions', $this->entry('income', $other, 1)], ['/financial-transactions', $this->entry('expense', $other, 1)],
+            ['/financial-transfers', $this->transfer($mine, $other, 1)], ['/financial-transfers', $this->transfer($other, $mine, 1)],
+            ["/financial-transactions/{$income}/reverse", $this->reversal('refund', ['transaction_date' => '2026-06-12', 'account_id' => $other->id])],
+        ];
+        foreach ($refused as [$path, $data]) {
+            $this->send($cashier, 'POST', $path, $data)->assertForbidden();
+        }
+        $draft = $this->send($cashier, 'POST', '/financial-transactions', $this->entry('expense', $mine, 1))->assertCreated()->json('id');
+        $this->send($cashier, 'PATCH', "/financial-transactions/{$draft}", $this->entry('expense', $other, 1))->assertForbidden();
+        $elsewhere = $this->draft(null, $other, 5);
+        // Refused before anything is said about it.
+        $this->send($cashier, 'POST', "/financial-transactions/{$elsewhere}/reverse", $this->reversal())->assertForbidden();
+        $this->postDirectly($elsewhere);
+        $this->send($cashier, 'POST', "/financial-transactions/{$elsewhere}/reverse", $this->reversal())->assertForbidden();
+
+        // Names and reasons need their own permission, and the log never holds them.
+        $reversal = $this->send($cashier, 'POST', "/financial-transactions/{$income}/reverse", $this->reversal(attributes: ['reason' => 'Secret reason']))
+            ->assertCreated()->assertJsonMissingPath('reversal_reason')->json('id');
+        foreach (['/financial-transactions', "/financial-transactions/{$income}", "/financial-transactions/{$reversal}"] as $path) {
+            $this->assertStringNotContainsString('Secret', $this->send($cashier, 'GET', $path)->assertOk()->getContent());
+        }
+        $this->send($this->admin, 'GET', "/financial-transactions/{$income}")->assertJson(['counterparty_name' => 'Secret giver', 'reversal' => ['id' => $reversal, 'status' => 'draft']]);
+        $this->send($this->admin, 'GET', "/financial-transactions/{$reversal}")->assertJson(['reversal_reason' => 'Secret reason']);
+        $this->assertStringNotContainsString('Secret', json_encode($this->securityLog->getRecords()));
+        $this->assertContains('financial_transaction.reversal_recorded', $this->loggedEvents());
+
+        $this->send($cashier, 'POST', "/financial-transactions/{$reversal}/post", ['version' => 1])->assertForbidden();
+        $this->send($this->poster, 'POST', "/financial-transactions/{$reversal}/post", ['version' => 1])->assertOk();
+        $this->send($cashier, 'GET', "/financial-transactions/{$income}")->assertJson(['status' => 'posted', 'is_reversed' => true]);
+    }
+
+    public function test_each_type_has_its_own_permission(): void
+    {
+        [$box, $other] = [$this->account('BOX'), $this->account('BOX2')];
+        $posted = $this->draft(null, $box, 5);
+        $this->postDirectly($posted);
+        foreach ([
+            'financial_transactions.record_income' => ['/financial-transactions', fn () => $this->entry('income', $box, 1)],
+            'financial_transactions.record_expense' => ['/financial-transactions', fn () => $this->entry('expense', $box, 1)],
+            'financial_transfers.record' => ['/financial-transfers', fn () => $this->transfer($box, $other, 1)],
+            'financial_transactions.reverse' => ["/financial-transactions/{$posted}/reverse", fn () => $this->reversal()],
+        ] as $permission => [$path, $data]) {
+            $only = $this->createUser($this->tenantA, 'only'.md5($permission).'@a.test', [$permission, 'financial_accounts.oversee'], ['A1']);
+            $without = $this->createUser($this->tenantA, 'not'.md5($permission).'@a.test', $this->without($permission), ['A1']);
+            $this->send($without, 'POST', $path, $data())->assertForbidden();
+            $this->send($without, 'POST', $path, ['type' => $data()['type'] ?? null])->assertForbidden();
+            $id = $this->send($only, 'POST', $path, $data())->assertCreated()->json('id');
+            // Recording does not include posting, but one's own draft can be withdrawn.
+            $this->send($only, 'POST', "/financial-transactions/{$id}/post", ['version' => 1])->assertForbidden();
+            $this->send($only, 'POST', "/financial-transactions/{$id}/cancel")->assertOk()->assertJson(['status' => 'cancelled']);
+        }
+    }
+
+    /** @return list<string> */
+    private function without(string ...$permissions): array
+    {
+        return array_values(array_diff($this->permissions(), $permissions));
+    }
+
     /** @return list<string> */
     private function permissions(): array
     {
@@ -156,6 +226,9 @@ class FinanceAccessTest extends FinanceTestCase
         $assignment = $this->assignTo($box, $this->poster);
         $transaction = "/financial-transactions/{$this->opening($box)->id}";
         $category = $this->act(CategoryService::class, 'create', $this->admin, ['code' => 'R', 'name' => 'x', 'direction' => 'income']);
+        $other = $this->account('ROUTES2');
+        $income = $this->draft(null, $other, 5);
+        $this->postDirectly($income);
         $manage = ['financial_accounts.manage'];
         $view = ['financial_transactions.view'];
         $post = ['financial_transactions.post'];
@@ -173,11 +246,14 @@ class FinanceAccessTest extends FinanceTestCase
             [$manage, 'POST', "{$account}/assignments", ['user_id' => $this->admin->id]],
             [$manage, 'POST', "{$account}/opening-balance", $opening],
             [$manage, 'POST', "/financial-account-assignments/{$assignment->id}/end", []],
-            [[...$view, 'financial_categories.manage'], 'GET', '/financial-categories', []],
+            [[...$view, 'financial_categories.manage', 'financial_transactions.record_income', 'financial_transactions.record_expense'], 'GET', '/financial-categories', []],
             [['financial_categories.manage'], 'POST', '/financial-categories', ['code' => 'x', 'name' => 'x', 'direction' => 'income']],
             [['financial_categories.manage'], 'PATCH', "/financial-categories/{$category->id}", ['name' => 'x']],
             [$view, 'GET', '/financial-transactions', []],
             [$view, 'GET', $transaction, []],
+            [['financial_transactions.record_income'], 'POST', '/financial-transactions', $this->entry('income', $box, 5)],
+            [['financial_transfers.record'], 'POST', '/financial-transfers', $this->transfer($box, $other, 5)],
+            [['financial_transactions.reverse'], 'POST', "/financial-transactions/{$income}/reverse", $this->reversal()],
             [$manage, 'PATCH', $transaction, $opening],
             [$post, 'POST', "{$transaction}/post", ['version' => 1]],
             [$post, 'POST', "{$transaction}/cancel", []],
