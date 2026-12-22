@@ -63,12 +63,14 @@ Platform-level billing tables. `plans` contains code, name, limits/features JSON
 ## 4. Identity and access management
 
 Tables:
-- `users`: tenant-scoped login identity; name, email, password hash, active status, last login.
-- `roles`: tenant-defined roles.
+- `users`: tenant-scoped login identity; name, email (unique per tenant, stored in lowercase), password hash, optional home branch, active status, `organization_wide_access` flag, last login.
+- `roles`: tenant-defined roles; code unique per tenant. System roles are protected by PostgreSQL policies.
 - `permissions`: platform-defined permission catalogue.
 - `role_permissions`: role-to-permission mapping.
 - `user_roles`: user-to-role mapping.
-- `user_branch_access`: branch grants.
+- `user_branch_access`: branch grants. No grants means no branch access; reaching every branch needs the explicit `organization_wide_access` flag.
+
+Implemented in Milestone 2: see `docs/iam-architecture.md` and `docs/authorization-model.md`.
 
 For MVP, a user belongs to one tenant. Authorization requires authentication, trusted tenant resolution, tenant membership, permission check, and branch-scope check. UI hiding is not authorization.
 

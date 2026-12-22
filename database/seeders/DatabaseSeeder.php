@@ -18,6 +18,8 @@ class DatabaseSeeder extends Seeder
             throw new RuntimeException('Sample tenants may only be seeded in local or testing environments.');
         }
 
+        $this->call(PermissionSeeder::class);
+
         foreach (['demo-a' => 'Demo Charity A', 'demo-b' => 'Demo Charity B'] as $slug => $name) {
             $tenant = Tenant::on('pgsql_owner')->firstOrCreate(['slug' => $slug], ['name' => $name]);
 
@@ -25,6 +27,8 @@ class DatabaseSeeder extends Seeder
                 Branch::query()->firstOrCreate(['code' => 'MAIN'], ['name' => 'Main Branch']);
                 TenantSetting::store('receipts.prefix', 'RC');
             });
+
+            $this->call(DevelopmentIdentitySeeder::class, parameters: ['tenant' => $tenant]);
         }
     }
 }

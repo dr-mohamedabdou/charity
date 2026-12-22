@@ -80,16 +80,21 @@ erDiagram
   PERMISSIONS ||--o{ ROLE_PERMISSIONS : mapped
   USERS ||--o{ USER_BRANCH_ACCESS : scoped
   BRANCHES ||--o{ USER_BRANCH_ACCESS : grants
+  BRANCHES |o--o{ USERS : home_branch
   USERS {
     uuid id PK
     uuid tenant_id FK
+    uuid branch_id FK
     string email
     boolean is_active
+    boolean organization_wide_access
   }
   ROLES {
     uuid id PK
     uuid tenant_id FK
+    string code
     string name
+    boolean is_system
   }
   PERMISSIONS {
     uuid id PK
@@ -115,7 +120,7 @@ erDiagram
   }
 ```
 
-Permission catalogue entries may be platform-defined; role assignments remain tenant-scoped. Organization-wide scope should be explicit.
+Permission catalogue entries may be platform-defined; role assignments remain tenant-scoped. Organization-wide scope is the explicit `organization_wide_access` flag on the user; the home branch grants no access.
 
 ## 5. Families and beneficiaries
 

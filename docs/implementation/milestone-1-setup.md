@@ -41,7 +41,8 @@ row-level security.
 
    Without `--database=pgsql_owner` the command fails, because the runtime role cannot create tables.
 
-5. Optionally add two fictional charities, `demo-a` and `demo-b` (local and testing environments only):
+5. Optionally add two fictional charities, `demo-a` and `demo-b`, with suggested roles (local and testing
+   environments only). Set `DEV_USER_PASSWORD` in `.env` first to get sample users too:
 
    ```bash
    php artisan db:seed
@@ -55,6 +56,7 @@ row-level security.
 | `DB_HOST`, `DB_PORT`, `DB_DATABASE` | Shared by both connections |
 | `DB_USERNAME`, `DB_PASSWORD` | Runtime role, `charity_app`. Migrations grant privileges to this role |
 | `DB_OWNER_USERNAME`, `DB_OWNER_PASSWORD` | Owner role, `charity_owner`. Do not set these on production web or queue servers |
+| `DEV_USER_PASSWORD` | Password for the sample users; empty means none are created |
 | `SESSION_DOMAIN` | Leave as `null` |
 
 Sessions and cache use files, and the queue runs synchronously, so no extra tables are needed yet.

@@ -52,6 +52,14 @@ return [
 
     'channels' => [
 
+        // Access and account changes; see App\Domain\Identity\Services\SecurityLog.
+        'security' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/security.log'),
+            'level' => 'info',
+            'days' => 90,
+        ],
+
         'stack' => [
             'driver' => 'stack',
             'channels' => explode(',', (string) env('LOG_STACK', 'single')),

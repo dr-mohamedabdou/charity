@@ -24,7 +24,7 @@ status for one exact slug, so it cannot list tenants. Only the runtime role may 
 `search_path` is fixed.
 
 **The subdomain is not proof of identity.** Anyone can send any `Host` header, so it only says which
-charity a request is *for*. Access depends on authentication, which arrives in Milestone 2.
+charity a request is *for*. Access depends on authentication: see [iam-architecture.md](../iam-architecture.md).
 
 ## Context lifecycle
 
@@ -87,7 +87,6 @@ middleware runs, so they will not be found.
 
 ## Known limitations
 
-- **No authentication yet.** Do not expose tenant routes publicly before Milestone 2.
 - **Streaming responses** run after the transaction ends and see no tenant data. Load the data first, or
   open a context inside the stream.
 - **One transaction per request** holds a database connection throughout. Move slow external calls to jobs.

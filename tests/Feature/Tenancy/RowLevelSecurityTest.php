@@ -32,11 +32,20 @@ class RowLevelSecurityTest extends TenancyTestCase
             order by relname
             SQL);
 
-        $this->assertSame(['branches', 'tenant_settings', 'tenants'], array_column($tables, 'relname'));
+        $this->assertSame([
+            'branches', 'permissions', 'role_permissions', 'roles', 'tenant_settings',
+            'tenants', 'user_branch_access', 'user_roles', 'users',
+        ], array_column($tables, 'relname'));
 
         foreach ($tables as $table) {
-            $this->assertTrue($table->relrowsecurity, $table->relname);
             $this->assertFalse($table->owned, $table->relname);
+
+            // The platform catalogue has no tenant data; the runtime role may only read it.
+            if ($table->relname === 'permissions') {
+                continue;
+            }
+
+            $this->assertTrue($table->relrowsecurity, $table->relname);
             // tenants is deliberately not forced; see the isolation migration.
             $this->assertSame($table->relname !== 'tenants', $table->relforcerowsecurity, $table->relname);
         }

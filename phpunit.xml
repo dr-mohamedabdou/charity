@@ -28,6 +28,7 @@
         <env name="DB_URL" value="" force="true"/>
         <env name="DB_OWNER_URL" value="" force="true"/>
         <env name="TENANT_BASE_DOMAIN" value="charity.test" force="true"/>
+        <env name="DEV_USER_PASSWORD" value="" force="true"/>
         <env name="MAIL_MAILER" value="array"/>
         <env name="QUEUE_CONNECTION" value="sync"/>
         <env name="SESSION_DRIVER" value="array"/>
