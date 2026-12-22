@@ -55,7 +55,7 @@ Out of MVP: full accounting, HR/payroll, inventory, procurement, online donation
 `id`, `tenant_id FK`, `code`, `name`, `address`, `phone`, `is_active`, timestamps. Constraints: `UNIQUE (tenant_id,id)` and `UNIQUE (tenant_id,code)`.
 
 ### `tenant_settings`
-`id`, `tenant_id UNIQUE FK`, `settings jsonb`, timestamps. Do not store plaintext secrets in settings.
+`id`, `tenant_id FK`, `setting_key`, `setting_value jsonb`, timestamps. One row per setting: `UNIQUE (tenant_id,setting_key)`. *(Changed 2026-12-22 from one JSONB row per tenant.)* Do not store plaintext secrets in settings.
 
 ### `plans` and `subscriptions`
 Platform-level billing tables. `plans` contains code, name, limits/features JSONB and active status. `subscriptions` links tenant and plan with status and effective dates.
@@ -63,30 +63,59 @@ Platform-level billing tables. `plans` contains code, name, limits/features JSON
 ## 4. Identity and access management
 
 Tables:
-- `users`: tenant-scoped login identity; name, email, password hash, active status, last login.
-- `roles`: tenant-defined roles.
+- `users`: tenant-scoped login identity; name, email (unique per tenant, stored in lowercase), password hash, optional home branch, active status, `organization_wide_access` flag, last login.
+- `roles`: tenant-defined roles; code unique per tenant. System roles are protected by PostgreSQL policies.
 - `permissions`: platform-defined permission catalogue.
 - `role_permissions`: role-to-permission mapping.
 - `user_roles`: user-to-role mapping.
-- `user_branch_access`: branch grants.
+- `user_branch_access`: branch grants. No grants means no branch access; reaching every branch needs the explicit `organization_wide_access` flag.
+
+Implemented in Milestone 2: see `docs/iam-architecture.md` and `docs/authorization-model.md`.
 
 For MVP, a user belongs to one tenant. Authorization requires authentication, trusted tenant resolution, tenant membership, permission check, and branch-scope check. UI hiding is not authorization.
 
 ## 5. Families and beneficiaries
 
 ### `families`
-`id`, `tenant_id`, optional `branch_id`, `family_code`, address/location fields, household size, status, timestamps. Unique `(tenant_id,family_code)`.
+`id`, `tenant_id`, `branch_id`, `family_code`, `name`, `address`, `city`, `district`, `notes`, `status` (`active`, `inactive`, `archived`), timestamps. Unique `(tenant_id,family_code)`.
+
+`branch_id` is required, because a record without a branch is visible only to users with organization-wide access. Household size is not stored; it is the number of active members. Also unique on `(tenant_id,branch_id,id)`, the target of the branch rule below.
 
 ### `beneficiaries`
-`id`, `tenant_id`, `beneficiary_code`, `full_name`, optional national ID/date of birth/gender/marital status/phone/occupation/income, protected health notes, status, timestamps. Collect only necessary personal data; mask sensitive identifiers and restrict access.
+`id`, `tenant_id`, `branch_id`, `beneficiary_code`, `full_name`, status, timestamps, and optional national ID, gender, date of birth, marital status, occupation, employment status, monthly income, education level, health notes, address, city, district and notes. Unique `(tenant_id,beneficiary_code)` and, when supplied, `(tenant_id,national_id)`. Also unique on `(tenant_id,branch_id,id)`, the target of the branch rule below. Phone numbers are held only in `beneficiary_contacts`. National ID, monthly income and health notes need `beneficiaries.view_sensitive`. Collect only necessary personal data; mask sensitive identifiers and restrict access.
 
 ### `family_members`
-`id`, `tenant_id`, `family_id`, `beneficiary_id`, relationship, `valid_from`, nullable `valid_to`, `is_head`. Preserve membership history. Prevent overlapping active memberships unless an explicit business exception is approved.
+`id`, `tenant_id`, `family_id`, `beneficiary_id`, `branch_id`, generated `active_branch_id`, optional `relationship` to the head, `is_head`, `started_at`, nullable `ended_at`, `notes`, timestamps. A membership is active while `ended_at` is null. (The dates were first named `valid_from` and `valid_to`; renamed in the approved Milestone 3 scope.)
+
+**Membership rule** (approved 2026-12-22, implemented in Milestone 3):
+
+1. A beneficiary has at most one active family membership at any time.
+2. A beneficiary can move to another family once the previous membership has ended.
+3. Past memberships are kept, with their start and end dates, and never deleted.
+4. A beneficiary may belong to no family, as an independent beneficiary.
+5. The rule applies within a tenant, and tenant isolation is preserved.
+
+PostgreSQL enforces rule 1 with the partial unique index `uq_active_family_membership` on `(tenant_id, beneficiary_id) WHERE ended_at IS NULL`, and rule 3 by giving the application role no `DELETE` privilege and no way to change an ended membership. `uq_active_family_head` allows one active head per family. That the dates of past memberships do not overlap is checked by the application only.
+
+**Branch rule** (approved 2026-12-22): `ACTIVE_FAMILY_MEMBERS_AND_FAMILY_MUST_SHARE_THE_SAME_BRANCH = TRUE`. This names a fixed rule, not a setting.
+
+1. Every family belongs to exactly one branch.
+2. A beneficiary with an active family membership belongs to the family's branch.
+3. An independent beneficiary may belong to any branch.
+4. A beneficiary cannot change branch while an active member of a family that stays.
+5. A family moves to another branch together with all its active members, or not at all.
+6. Ended memberships do not change and keep the branch they had.
+
+PostgreSQL enforces rules 2, 4 and 5 with two composite foreign keys from `family_members`: `(tenant_id, active_branch_id, family_id)` to `families` and `(tenant_id, active_branch_id, beneficiary_id)` to `beneficiaries`. `active_branch_id` is generated: it equals `branch_id` while the membership is active and is null afterwards. Referencing `branch_id` directly would bind ended memberships too, so a family with any history could never move without rewriting it, against rule 6. The keys are deferrable so that one transaction can move everyone. `branch_id` is required on all three tables, so there are no organization-wide records to allow for.
+
+See [families-and-beneficiaries.md](../families-and-beneficiaries.md) and [family-membership-rules.md](../family-membership-rules.md).
 
 ### `beneficiary_contacts`
-Additional contact methods with type, value, and preferred flag.
+`id`, `tenant_id`, `beneficiary_id`, `contact_type` (`mobile`, `phone`, `email`, `other`), `contact_value`, `is_primary`, `notes`, timestamps. Values may repeat, because households share phones. At most one contact per beneficiary is primary.
 
 ## 6. Social assessment and eligibility
+
+This module and assistance (section 7) must respect the branch rule in section 5; see the acceptance criteria in the implementation blueprint.
 
 - `social_assessments`: tenant/branch, either `family_id` or `beneficiary_id`, assessment date, researcher, status, opinion, notes, submission/approval timestamps.
 - `assessment_criteria`: tenant-configurable assessment criteria.
@@ -204,4 +233,6 @@ When approved, add separate `chart_of_accounts`, `accounting_periods`, `journal_
 
 ## 17. Open decisions
 
-Donation receipt cardinality; multiple active family memberships; in-kind unit/catalog design; branch visibility for donors and financial accounts; multi-currency rules; trusted tenant lookup mechanism; sensitive-data retention; future expense approval.
+Donation receipt cardinality; in-kind unit/catalog design; branch visibility for donors and financial accounts; multi-currency rules; sensitive-data retention; future expense approval.
+
+Decided 2026-12-22: tenants are looked up by subdomain, matched to `tenants.slug`. Custom domains remain open.

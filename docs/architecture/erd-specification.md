@@ -32,7 +32,7 @@ erDiagram
 ```mermaid
 erDiagram
   TENANTS ||--o{ BRANCHES : has
-  TENANTS ||--|| TENANT_SETTINGS : configures
+  TENANTS ||--o{ TENANT_SETTINGS : configures
   TENANTS ||--o{ SUBSCRIPTIONS : subscribes
   PLANS ||--o{ SUBSCRIPTIONS : defines
   TENANTS {
@@ -49,8 +49,9 @@ erDiagram
   }
   TENANT_SETTINGS {
     uuid id PK
-    uuid tenant_id FK,UK
-    json settings
+    uuid tenant_id FK
+    string setting_key
+    jsonb setting_value
   }
   PLANS {
     uuid id PK
@@ -65,7 +66,7 @@ erDiagram
   }
 ```
 
-A tenant has many branches and historical subscriptions; the baseline has one settings record per tenant. Plans are platform-level definitions.
+A tenant has many branches and historical subscriptions; settings are stored as one row per key, unique within a tenant (changed 2026-12-22). Plans are platform-level definitions.
 
 ## 4. Identity and access
 
@@ -79,16 +80,21 @@ erDiagram
   PERMISSIONS ||--o{ ROLE_PERMISSIONS : mapped
   USERS ||--o{ USER_BRANCH_ACCESS : scoped
   BRANCHES ||--o{ USER_BRANCH_ACCESS : grants
+  BRANCHES |o--o{ USERS : home_branch
   USERS {
     uuid id PK
     uuid tenant_id FK
+    uuid branch_id FK
     string email
     boolean is_active
+    boolean organization_wide_access
   }
   ROLES {
     uuid id PK
     uuid tenant_id FK
+    string code
     string name
+    boolean is_system
   }
   PERMISSIONS {
     uuid id PK
@@ -114,7 +120,7 @@ erDiagram
   }
 ```
 
-Permission catalogue entries may be platform-defined; role assignments remain tenant-scoped. Organization-wide scope should be explicit.
+Permission catalogue entries may be platform-defined; role assignments remain tenant-scoped. Organization-wide scope is the explicit `organization_wide_access` flag on the user; the home branch grants no access.
 
 ## 5. Families and beneficiaries
 
@@ -122,29 +128,39 @@ Permission catalogue entries may be platform-defined; role assignments remain te
 erDiagram
   TENANTS ||--o{ FAMILIES : owns
   TENANTS ||--o{ BENEFICIARIES : owns
+  BRANCHES ||--o{ FAMILIES : manages
+  BRANCHES ||--o{ BENEFICIARIES : manages
   FAMILIES ||--o{ FAMILY_MEMBERS : contains
   BENEFICIARIES ||--o{ FAMILY_MEMBERS : joins
   BENEFICIARIES ||--o{ BENEFICIARY_CONTACTS : has
   FAMILIES {
     uuid id PK
     uuid tenant_id FK
+    uuid branch_id FK
     string family_code
+    string name
     string status
   }
   BENEFICIARIES {
     uuid id PK
     uuid tenant_id FK
+    uuid branch_id FK
     string beneficiary_code
     string full_name
     string national_id
+    string status
   }
   FAMILY_MEMBERS {
     uuid id PK
     uuid tenant_id FK
     uuid family_id FK
     uuid beneficiary_id FK
-    date valid_from
-    date valid_to
+    uuid branch_id FK
+    uuid active_branch_id FK
+    string relationship
+    boolean is_head
+    date started_at
+    date ended_at
   }
   BENEFICIARY_CONTACTS {
     uuid id PK
@@ -152,10 +168,11 @@ erDiagram
     uuid beneficiary_id FK
     string contact_type
     string contact_value
+    boolean is_primary
   }
 ```
 
-Families have many membership records; beneficiaries may have historical memberships. Prevent overlapping active memberships unless a documented exception is required.
+Families have many membership records; beneficiaries may have historical memberships. A beneficiary has at most one membership with no `ended_at`, and a family at most one such membership with `is_head`; partial unique indexes enforce both. A family and its active members share one branch, enforced by composite foreign keys on `active_branch_id`, which is null once a membership ends. Memberships are never deleted; see the membership rule in the database design specification.
 
 ## 6. Social assessment and eligibility
 
@@ -429,4 +446,4 @@ Apply the pattern to family, beneficiary, assistance, donation, account, and doc
 
 ERD cardinalities do not replace checks, unique constraints, composite FKs, or service-level transactional invariants. RLS protects tenant boundaries but does not replace branch authorization.
 
-Open decisions: receipt cardinality/reissue rules; overlapping active family memberships; expense approvals; in-kind item/unit conventions; branch visibility for donors and finance; whether allocation targets need dedicated funds/program tables.
+Open decisions: receipt cardinality/reissue rules; expense approvals; in-kind item/unit conventions; branch visibility for donors and finance; whether allocation targets need dedicated funds/program tables.

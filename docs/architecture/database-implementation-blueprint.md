@@ -82,6 +82,8 @@ Each domain owns its models, services, policies, and business rules.
 
 Do not start Milestone 2 until Milestone 1 passes its acceptance tests.
 
+**Acceptance criterion for Milestones 4 and 5** (approved 2026-12-22): `ACTIVE_FAMILY_MEMBERS_AND_FAMILY_MUST_SHARE_THE_SAME_BRANCH = TRUE`. Social-assessment, eligibility and assistance work must not weaken this rule or add a way around it, and the tests that prove it must keep passing. See section 5 of the database design specification.
+
 ## 6. Migration order
 
 **Phase 1:** `tenants`, `branches`, `tenant_settings`, `plans`, `subscriptions`  
@@ -342,4 +344,4 @@ A milestone is complete when migrations apply cleanly, models match schema, poli
 
 ## 21. Open decisions
 
-Tenant resolution/custom-domain verification; transaction boundaries for HTTP, jobs, and streaming responses; receipt cardinality; family membership overlap; in-kind units/catalog; branch visibility for donors/finance; expense approvals; sensitive-data retention; storage/backup/scanning; timing of full accounting.
+Tenant resolution/custom-domain verification; transaction boundaries for HTTP, jobs, and streaming responses; receipt cardinality; in-kind units/catalog; branch visibility for donors/finance; expense approvals; sensitive-data retention; storage/backup/scanning; timing of full accounting.
