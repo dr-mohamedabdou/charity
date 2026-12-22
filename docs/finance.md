@@ -136,6 +136,7 @@ Besides row-level security, forced on all six tables:
 | No overspending, one opening balance and nothing before it, active accounts only | Trigger that locks the accounts. It can wait until two postings are both done, but never be skipped |
 | An account ends only when empty and without drafts | Trigger |
 | Nothing is posted in closed books; a posting and a closing wait for each other | Trigger with a shared lock |
+| Posting, closing and ending an account are refused at any isolation level but `READ COMMITTED`, at which the checks above are certain | Trigger |
 | Only past days are closed; opening again has a reason; no closing is changed or deleted | Trigger, column privileges |
 | Income and expenses of a branch's account belong to that branch | Trigger |
 | One current assignment per person and one custodian per account | Partial unique indexes |
@@ -184,7 +185,7 @@ Run the commands where the owner role's credentials are configured, not on a pro
 php artisan migrate --database=pgsql_owner --force
 ```
 
-This runs `2026_12_27_000001`, `2026_12_28_000001`, `2026_12_29_000001` and `2026_12_30_000001`. The first fails, changing nothing, if a request holds money in
+This runs `2026_12_27_000001`, `2026_12_28_000001`, `2026_12_29_000001`, `2026_12_30_000001` and `2026_12_31_000001`. The first fails, changing nothing, if a request holds money in
 another currency or a quantity that is not a number. Do not roll them back once accounts are in use: that deletes them. The third
 refuses to be rolled back while there are reversals of any organization.
 
@@ -194,7 +195,7 @@ php artisan db:seed --class=PermissionSeeder --force
 
 Then assign the permissions to roles. At least two people are needed: one records and another posts.
 
-- [ ] `php artisan migrate:status --database=pgsql_owner` shows all four as `Ran`.
+- [ ] `php artisan migrate:status --database=pgsql_owner` shows all five as `Ran`.
 - [ ] The query below returns 6 rows, all `t`.
 - [ ] A user with `financial_accounts.view` but no assignment gets an empty list from `GET /financial-accounts`.
 

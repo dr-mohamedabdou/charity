@@ -285,6 +285,29 @@ class FinanceIsolationTest extends FinanceTestCase
         $this->withDatabaseTenant($this->tenantB, fn () => $this->assertSame(['2026-01-31'], DB::table('financial_closings')->pluck('closed_through')->all()));
     }
 
+    public function test_a_stricter_isolation_level_cannot_avoid_the_checks(): void
+    {
+        [$box, $empty] = [$this->account('S1'), $this->account('S2')];
+        $draft = $this->draft(null, $box, 5);
+        $end = $this->inA(fn () => DB::table('financial_accounts')->where('id', $empty->id)->update(['is_active' => false]));
+        $close = $this->insert('financial_closings', ['tenant_id' => $this->tenantA->id, 'closed_through' => '2026-06-01', 'closed_by_user_id' => $this->admin->id]);
+
+        try {
+            foreach (['repeatable read', 'serializable'] as $level) {
+                DB::statement("set session characteristics as transaction isolation level {$level}");
+                foreach ([fn () => $this->postDirectly($draft), $close, $end] as $write) {
+                    $this->assertSqlState(self::CHECK, $write);
+                }
+            }
+        } finally {
+            DB::statement('set session characteristics as transaction isolation level read committed');
+        }
+
+        $this->postDirectly($draft);
+        $close();
+        $this->assertSame(1, $end());
+    }
+
     public function test_reversals_cannot_be_lost_by_rolling_back(): void
     {
         [$box, $other] = [$this->account('R1'), $this->account('R2')];
