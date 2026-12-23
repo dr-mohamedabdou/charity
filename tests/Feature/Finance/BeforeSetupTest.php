@@ -5,6 +5,7 @@ namespace Tests\Feature\Finance;
 use App\Domain\Assistance\Services\DistributionService;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialTransaction;
+use App\Domain\Finance\Services\ClosingService;
 use App\Domain\Finance\Services\ReversalService;
 use App\Domain\Finance\Services\TransactionService;
 use App\Domain\Identity\Models\User;
@@ -153,6 +154,33 @@ class BeforeSetupTest extends PaymentTestCase
         $before = $state();
         $this->assertSqlState('23514', fn () => Artisan::call('migrate:rollback', ['--database' => 'pgsql_owner', '--force' => true, '--step' => 4]));
         $this->assertEquals($before, $state());
+    }
+
+    public function test_what_a_closing_covered_cannot_be_lost_by_rolling_back(): void
+    {
+        $migration = '2027_01_01_000001_remember_what_a_closing_covered.php';
+        $this->posted($this->account(), 5, '2026-06-17');
+        $this->act(ClosingService::class, 'close', $this->admin, ['closed_through' => '2026-06-17']);
+        $this->assertRollbackIsRefused($migration);
+
+        // One of an earlier version, which did not record it, is kept as it is in both directions.
+        $owner = $this->owner();
+        $default = DB::getDefaultConnection();
+        DB::setDefaultConnection('pgsql_owner');
+        $owner->beginTransaction();
+        try {
+            $owner->select("select set_config('app.current_tenant_id', ?, true)", [$this->tenantA->id]);
+            $owner->table('financial_closings')->update(['last_transaction_number' => null, 'locked_at' => null]);
+            $before = $owner->table('financial_closings')->get()->all();
+            $migration = require database_path("migrations/{$migration}");
+            $migration->down();
+            $this->assertEquals(array_diff_key((array) $before[0], ['last_transaction_number' => 1, 'locked_at' => 1]), (array) $owner->table('financial_closings')->first());
+            $migration->up();
+            $this->assertEquals($before, $owner->table('financial_closings')->get()->all());
+        } finally {
+            $owner->rollBack();
+            DB::setDefaultConnection($default);
+        }
     }
 
     /** Back to the version before payments and forward again, with what an organization had by then. */

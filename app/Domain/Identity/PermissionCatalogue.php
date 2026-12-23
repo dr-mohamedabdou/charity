@@ -72,6 +72,8 @@ final class PermissionCatalogue
         'financial_transfers.record' => 'Record transfers between one\'s accounts',
         'financial_periods.close' => 'Close the books through a date, and open them again',
 
+        'financial_reports.view' => 'View totals of income, expenses and assistance payments for one\'s branches',
+
         // Reserved for later milestones; nothing checks this yet.
         'reports.view' => 'View reports',
     ];

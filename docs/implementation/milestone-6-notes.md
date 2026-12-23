@@ -36,7 +36,7 @@ Closing also changes what 6B built: nothing can be posted with a date in closed 
 closed books is dated on the first open day instead of the original's date.
 
 **Status:** closing (6C.0) was built on its own and accepted. Setup and payments of assistance (6C.1) followed. Reports (6C.2)
-have not been started.
+were built last.
 
 ## Choices made while building
 
@@ -68,5 +68,11 @@ have not been started.
 - Refunds stay final, with one exception, approved 2026-12-23: income from a refund of a delivery made before the start is
   corrected when that delivery is recorded again.
 - Corrections of what was posted earlier are possible before the setup, approved on the same day.
-- Vouchers are not linked to the expense that settles them yet. 6C.2 needs that for a list of unsettled ones.
+- Vouchers are not linked to the expense that settles them. Reports show how much was handed out, not what is unsettled. A list of
+  unsettled vouchers needs a rule for how they are settled, which has not been decided.
+- A closing date alone cannot repeat an old report, because books can be opened again. A closing therefore records the last
+  transaction number. Times would not do: a closing can begin before a posting that it then waits for.
+- Saving finished reports was left out. The same figures can be worked out again, and stored copies could disagree with them.
+- A statement needs permission for the account's balance and its transactions. `financial_reports.view` opens no account.
+- Vouchers count as reversed on the day of the reversal, because no payment gives another date.
 - What an account manager typed as an account number is shortened in the account's history as well.

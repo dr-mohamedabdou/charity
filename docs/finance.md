@@ -4,8 +4,8 @@ Cashboxes, bank accounts and e-wallets, and the money that enters, leaves or mov
 double-entry bookkeeping: there is no ledger, chart of accounts, budget or bank connection. The decisions behind it are in
 the [Milestone 6 notes](implementation/milestone-6-notes.md).
 
-> **Not ready for real money.** Built: accounts, income, expenses, transfers, reversals (6A and 6B), closing of books, setup
-> and payments of assistance (6C.0 and 6C.1). Still missing: reports (6C.2) and documents (6D), and an independent review.
+> **Not ready for real money.** Built: accounts, income, expenses, transfers, reversals (6A and 6B), closing of books, setup,
+> payments of assistance and reports (6C). Still missing: documents (6D), and an independent review.
 
 ## Accounts
 
@@ -164,6 +164,58 @@ with what was kept, and record that part as ordinary income.
 Finance sees the number of the request, never the recipient or reasons. Assistance sees `payment_status`: `paid`, `returned`,
 `no_payment` (goods and vouchers) or `not_recorded`, never the account or its balance.
 
+## Reports
+
+Reports are worked out from posted transactions each time; no totals are stored. Drafts never count.
+
+| Route | Shows | Needs |
+|---|---|---|
+| `GET /financial-accounts/{id}/statement` | Opening balance, every movement with the balance after it, closing balance | `financial_accounts.view_balances` and `financial_transactions.view` for the account |
+| `GET /financial-reports/balances` | Accounts at the end of `as_of` (by default today), by type and together; today also the number of drafts | `financial_accounts.view_balances`; only one's own accounts, also in the totals |
+| `GET /financial-reports/income`, `/expenses` | By category and by branch | `financial_reports.view` |
+| `GET /financial-reports/assistance-payments` | What was paid, and what was handed out unpaid | `financial_reports.view`; single deliveries also need `assistance_distributions.view` |
+| `GET /financial-reports/summary` | Income, expenses, the part that was assistance, and the difference, by branch | `financial_reports.view` |
+
+All but `balances` need `from` and `to`, both included. Lists of single transactions or deliveries cover at most 366 days.
+Totals accept a `branch_id`. A branch one cannot reach is refused in the same way as one that does not exist.
+
+- **`financial_reports.view` shows totals of one's branches whichever account paid**, also to people without any account. Grant it
+  carefully. What belongs to the whole organization has no branch, and is only shown with organization-wide access.
+- **Transfers and opening balances are neither income nor expenses.** They appear in statements and balances.
+- **A reversal is subtracted from its category, on its own date**, and never counted as the opposite. `recorded` less `corrected`
+  and `refunded` gives `total`, which can be negative if something from an earlier period was reversed.
+- Names of payers and payees, and reasons for reversals, are in statements only with `financial_transactions.view_sensitive`.
+
+**Assistance** is reported in parts that are never added up:
+
+| Part | Meaning |
+|---|---|
+| `paid` | Payments from accounts less what was corrected or refunded. The same money as in the expenses |
+| `vouchers` | Handed out and not paid here. The expense that settles them is not linked to them |
+| `not_recorded` | Money delivered before the start of finance, so without a payment |
+| `returned_from_before_start` | Money of such a delivery that came back. Income, not a negative expense |
+
+Vouchers and `not_recorded` count as reversed on the day of the reversal. Goods have no amount of money and are left out, as is
+whatever is approved or allocated but not delivered. Recipients are never shown.
+
+### Reports of closed days
+
+`is_closed` says that every day of the report is closed. Such a report stays the same: later corrections and refunds have open
+dates, and a line does not mention a reversal from after the period. If it is false, the figures can still change.
+
+Books can be opened again, though. Each closing therefore remembers the last transaction number it covered. A report of closed days
+returns a `closing_id`; **sending it back gives the same figures again**, even after the books were opened, changed and
+closed once more. Keep it with every report that is handed on.
+
+- Names of categories, accounts and branches are always the present ones. Their codes never change.
+- A wrong delivery from before the start can still be [recorded again](#mistakes-from-before-the-start) with its old date. So
+  assistance reports that reach back before the start are never `is_closed` on their own, but can be repeated with a `closing_id`.
+- What a person sees also depends on their present branches, accounts and permissions.
+- Closings made before this version did not record what they covered, and cannot be named.
+
+Every report is read from a single moment, so its parts fit together while others post. Its routes use `tenant:snapshot`, a
+read-only transaction at `REPEATABLE READ`; `ReportService` refuses to run without it.
+
 ## Permissions
 
 | Permission | Allows |
@@ -179,6 +231,7 @@ Finance sees the number of the request, never the recipient or reasons. Assistan
 | `financial_transactions.record_expense` | Record expenses |
 | `financial_transfers.record` | Record transfers between accounts one can use |
 | `financial_transactions.reverse` | Record reversals |
+| `financial_reports.view` | See [totals](#reports) of one's branches, without accounts |
 | `financial_periods.close` | Set finance up, close the books and open them again; also needs organization-wide access |
 | `financial_transactions.post` | Post what others recorded, or cancel it; also one's own income |
 
@@ -209,6 +262,7 @@ Besides row-level security, forced on all seven tables:
 | Nothing is posted in closed books; a posting and a closing wait for each other | Trigger with a shared lock |
 | Posting, closing and ending an account are refused at any isolation level but `READ COMMITTED`, at which the checks above are certain | Trigger |
 | Only past days are closed; opening again has a reason; no closing is changed or deleted | Trigger, column privileges |
+| A closing records the last transaction number, after waiting for all postings that had begun | Trigger |
 | A delivery of money and its payment match and are reversed together; nothing else is linked to a payment | Triggers at the end of the transaction, unique index |
 | Whoever pays or takes back is active and has the permissions, branch and account; the same for handing out vouchers, without an account | Triggers |
 | Only a reversed delivery from before the start is replaced, once, in its request, and by nothing larger | Triggers, unique index, foreign key |
@@ -240,6 +294,7 @@ names; all other permissions and assignments are enforced by the application, li
 | `POST /financial-transfers` | `financial_transfers.record` |
 | `POST /financial-transactions/{id}/reverse` | `financial_transactions.reverse` |
 | `PATCH /financial-transactions/{id}` | The permission to record it, and having recorded it |
+| `GET /financial-accounts/{id}/statement`, `GET /financial-reports/…` | See [Reports](#reports) |
 | `GET`, `POST /financial-setup` | `financial_periods.close` |
 | `GET /financial-closings`, `POST /financial-closings`, `POST /financial-closings/reopen` | `financial_periods.close` |
 | `POST /financial-transactions/{id}/post` | `financial_transactions.post` |
@@ -270,10 +325,10 @@ works with the new tables as long as no organization is set up.
 php artisan migrate --database=pgsql_owner --force
 ```
 
-This runs `2026_12_27_000001`, `2026_12_28_000001`, `2026_12_29_000001`, `2026_12_30_000001` and `2026_12_31_000001` to `2026_12_31_000004`. The first fails, changing nothing, if a request holds money in
+This runs `2026_12_27_000001`, `2026_12_28_000001`, `2026_12_29_000001`, `2026_12_30_000001` and `2026_12_31_000001` to `2026_12_31_000004`, and `2027_01_01_000001`. The first fails, changing nothing, if a request holds money in
 another currency or a quantity that is not a number. Do not roll them back once accounts are in use: that deletes them. The third
-refuses to be rolled back while there are reversals of any organization. The last one refuses, before anything is changed, while
-there is a setup, a cheque or a reversal with a kind. No migration changes existing deliveries or sets an organization up.
+refuses to be rolled back while there are reversals of any organization. `2026_12_31_000004` refuses, before anything is changed, while
+there is a setup, a cheque or a reversal with a kind, and the last one while any closing has recorded what it covered. No migration changes existing deliveries or sets an organization up.
 
 ```bash
 php artisan db:seed --class=PermissionSeeder --force
@@ -282,7 +337,7 @@ php artisan db:seed --class=PermissionSeeder --force
 Then assign the permissions to roles. At least two people are needed: one records and another posts. People who
 deliver or reverse money also need the financial permission [above](#payments-of-assistance), and the account.
 
-- [ ] `php artisan migrate:status --database=pgsql_owner` shows all eight as `Ran`.
+- [ ] `php artisan migrate:status --database=pgsql_owner` shows all nine as `Ran`.
 - [ ] The query below returns 7 rows, all `t`.
 - [ ] A user with `financial_accounts.view` but no assignment gets an empty list from `GET /financial-accounts`.
 

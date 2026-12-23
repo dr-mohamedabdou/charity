@@ -541,6 +541,8 @@ erDiagram
     int number
     date closed_through
     string reason
+    int last_transaction_number
+    timestamp locked_at
     uuid closed_by_user_id FK
   }
   FINANCIAL_CATEGORIES {

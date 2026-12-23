@@ -11,6 +11,7 @@ use App\Http\Controllers\Beneficiaries\FamilyMembershipController;
 use App\Http\Controllers\Finance\FinancialAccountController;
 use App\Http\Controllers\Finance\FinancialCategoryController;
 use App\Http\Controllers\Finance\FinancialClosingController;
+use App\Http\Controllers\Finance\FinancialReportController;
 use App\Http\Controllers\Finance\FinancialSetupController;
 use App\Http\Controllers\Finance\FinancialTransactionController;
 use App\Http\Controllers\SocialAssessment\ClassificationAssignmentController;
@@ -177,4 +178,14 @@ Route::middleware('tenant')->group(function () {
         });
         Route::post('/financial-transfers', [FinancialTransactionController::class, 'storeTransfer']);
     });
+});
+
+// Read-only, and from one moment: a report asks several questions whose answers must fit together.
+Route::middleware(['tenant:snapshot', 'auth', 'auth.session'])->controller(FinancialReportController::class)->group(function () {
+    Route::get('/financial-accounts/{account}/statement', 'statement');
+    Route::get('/financial-reports/balances', 'balances');
+    Route::get('/financial-reports/income', 'income');
+    Route::get('/financial-reports/expenses', 'expenses');
+    Route::get('/financial-reports/assistance-payments', 'assistancePayments');
+    Route::get('/financial-reports/summary', 'summary');
 });

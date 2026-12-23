@@ -17,7 +17,8 @@ class ResolveTenant
         private readonly TenantDatabaseContext $database,
     ) {}
 
-    public function handle(Request $request, Closure $next): Response
+    /** With `tenant:snapshot`, the whole request reads one moment of the database and writes nothing. */
+    public function handle(Request $request, Closure $next, ?string $mode = null): Response
     {
         return $this->database->run(
             $this->resolver->resolve($request),
@@ -30,6 +31,7 @@ class ResolveTenant
             // so a failed request returns normally and must be detected here.
             fn (Response $response): bool => $response->isServerError()
                 || ($response->exception ?? null) !== null,
+            $mode === 'snapshot',
         );
     }
 

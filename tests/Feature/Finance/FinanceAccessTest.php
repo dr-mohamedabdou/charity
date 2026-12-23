@@ -38,6 +38,8 @@ class FinanceAccessTest extends FinanceTestCase
             match (true) {
                 in_array([$method, $path], [['GET', '/financial-accounts'], ['GET', '/financial-transactions']], true) => $response->assertOk()->assertJsonPath('total', 0),
                 [$method, $path] === ['GET', '/financial-categories'] => $response->assertOk(),
+                $path === '/financial-reports/balances' => $response->assertOk()->assertJsonPath('accounts', []),
+                Str::startsWith($path, '/financial-reports/') => $response->assertOk()->assertJsonPath('branches', []),
                 default => $this->assertSame(403, $response->status(), "{$method} {$path}"),
             };
         }
@@ -60,7 +62,7 @@ class FinanceAccessTest extends FinanceTestCase
             if (preg_match('/[0-9a-f-]{36}/', $path)) {
                 $this->assertSame(404, $response->status(), "{$method} {$path}");
             } elseif ($method === 'GET') {
-                $this->assertSame([], $response->assertOk()->json('data') ?? $response->json());
+                $this->assertSame([], $response->assertOk()->json('data') ?? $response->json('accounts') ?? $response->json('branches') ?? $response->json());
             }
         }
 
@@ -230,6 +232,7 @@ class FinanceAccessTest extends FinanceTestCase
         $income = $this->draft(null, $other, 5);
         $this->postDirectly($income);
         $manage = ['financial_accounts.manage'];
+        $period = '?from=2026-06-01&to=2026-06-15';
         $view = ['financial_transactions.view'];
         $post = ['financial_transactions.post'];
         $opening = ['amount' => 1, 'transaction_date' => '2026-06-01', 'client_reference' => (string) Str::uuid()];
@@ -254,6 +257,10 @@ class FinanceAccessTest extends FinanceTestCase
             [['financial_periods.close'], 'GET', '/financial-closings', []],
             [['financial_periods.close'], 'POST', '/financial-closings', ['closed_through' => '2026-01-31']],
             [['financial_periods.close'], 'POST', '/financial-closings/reopen', ['closed_through' => null, 'reason' => 'x']],
+            // Whoever has only one of the two permissions for a statement is refused in ReportsTest.
+            [[...$view, 'financial_accounts.view_balances'], 'GET', "{$account}/statement{$period}", []],
+            [['financial_accounts.view_balances'], 'GET', '/financial-reports/balances', []],
+            ...array_map(fn (string $name) => [['financial_reports.view'], 'GET', "/financial-reports/{$name}{$period}", []], ['income', 'expenses', 'summary', 'assistance-payments']),
             [$view, 'GET', '/financial-transactions', []],
             [$view, 'GET', $transaction, []],
             [['financial_transactions.record_income'], 'POST', '/financial-transactions', $this->entry('income', $box, 5)],

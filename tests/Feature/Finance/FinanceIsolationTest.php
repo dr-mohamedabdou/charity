@@ -163,7 +163,7 @@ class FinanceIsolationTest extends FinanceTestCase
             ->where('table_name', 'like', 'financial%')->whereIn('privilege_type', ['DELETE', 'TRUNCATE'])->pluck('table_name')->all());
 
         foreach ([['financial_transactions', 'status', 'posted'], ['financial_transactions', 'transaction_number', 9], ['financial_transactions', 'posted_by_user_id', $this->poster->id],
-            ['financial_transactions', 'created_at', '2020-01-01'], ['financial_account_events', 'created_at', '2020-01-01'], ['financial_closings', 'created_at', '2020-01-01'], ['financial_closings', 'number', 9], ['financial_account_assignments', 'ended_at', '2020-01-01']] as [$table, $column, $value]) {
+            ['financial_transactions', 'created_at', '2020-01-01'], ['financial_account_events', 'created_at', '2020-01-01'], ['financial_closings', 'created_at', '2020-01-01'], ['financial_closings', 'number', 9], ['financial_closings', 'last_transaction_number', 9], ['financial_closings', 'locked_at', '2020-01-01'], ['financial_account_assignments', 'ended_at', '2020-01-01']] as [$table, $column, $value]) {
             $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, $this->insert($table, [...$this->a[$table], $column => $value]));
         }
 
@@ -375,8 +375,9 @@ class FinanceIsolationTest extends FinanceTestCase
         $functions = DB::select("select proname, prosecdef, array_to_string(proconfig, ',') as settings from pg_proc
             where proname in ('prepare_financial_transaction', 'check_financial_posting', 'check_financial_account_end', 'check_financial_closing', 'check_books_are_open',
                 'require_read_committed', 'check_financial_setup', 'keep_books_closed_before_start', 'keep_setup_categories',
-                'check_money_delivery', 'match_reversed_delivery', 'check_assistance_payment', 'user_may', 'check_assistance_payer') order by proname");
-        $this->assertCount(14, $functions);
+                'check_money_delivery', 'match_reversed_delivery', 'check_assistance_payment', 'user_may', 'check_assistance_payer',
+                'require_cheque_number', 'check_finance_is_set_up', 'record_what_closing_covers') order by proname");
+        $this->assertCount(17, $functions);
         $this->assertSame('{security_invoker=true}', DB::table('pg_class')->where('relname', 'financial_movements')->value('reloptions'));
         foreach ($functions as $function) {
             $this->assertSame([false, 'search_path=public, pg_temp'], [$function->prosecdef, $function->settings], $function->proname);
