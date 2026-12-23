@@ -89,6 +89,15 @@ class FinancialTransaction extends Model
             ->whereDoesntHave('reversal', fn (Builder $reversal) => $reversal->where('status', TransactionStatus::Posted));
     }
 
+    /** Posted with an earlier date, except mistakes whose correction is dated earlier as well. */
+    public function scopeStandingBefore(Builder $query, string $date): void
+    {
+        $query->where('status', TransactionStatus::Posted)->where('transaction_date', '<', $date)
+            ->where(fn (Builder $either) => $either->whereNull('reversal_kind')->orWhere('reversal_kind', ReversalKind::Refund))
+            ->whereDoesntHave('reversal', fn (Builder $reversal) => $reversal->where('status', TransactionStatus::Posted)
+                ->where('reversal_kind', ReversalKind::Correction)->where('transaction_date', '<', $date));
+    }
+
     /** Transactions that touch any of the accounts. */
     public function scopeTouching(Builder $query, Builder $accounts): void
     {

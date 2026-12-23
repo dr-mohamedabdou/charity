@@ -9,8 +9,11 @@ use App\Domain\Identity\Models\User;
 
 class ClosingTest extends FinanceTestCase
 {
+    protected bool $isSetUp = false;
+
     public function test_nothing_new_is_dated_in_closed_books(): void
     {
+        $this->setUpFinance();
         [$box, $other] = [$this->account(), $this->account('BOX2')];
         $this->postDraft($this->recorded('income', $box, 100));
         $draft = $this->recorded('income', $box, 5, ['transaction_date' => '2026-06-12']);
@@ -35,6 +38,7 @@ class ClosingTest extends FinanceTestCase
 
     public function test_corrections_and_refunds_of_closed_days_are_dated_in_open_ones(): void
     {
+        $this->setUpFinance();
         $box = $this->account();
         [$first, $second, $third, $fourth] = array_map(fn () => $this->postDraft($this->recorded('income', $box, 100)), [1, 2, 3, 4]);
         $waiting = $this->reversed($first);
@@ -61,6 +65,7 @@ class ClosingTest extends FinanceTestCase
 
     public function test_an_opening_balance_in_closed_books_is_replaced_only_after_opening_them(): void
     {
+        $this->setUpFinance();
         $box = $this->account();
         $wrong = $this->postDraft($this->opening($box, 100));
         $this->postDraft($this->recorded('expense', $box, 60));
@@ -71,7 +76,7 @@ class ClosingTest extends FinanceTestCase
         $this->assertInvalid('transaction_date', fn () => $together($reversal));
         $this->act(TransactionService::class, 'cancel', $this->admin, $reversal);
 
-        $this->reopen(null);
+        $this->reopen('1999-12-31');
         $together($this->reversed($wrong));
         $this->assertSame(94000, $this->balance($box));
     }

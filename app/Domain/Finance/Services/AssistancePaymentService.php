@@ -13,8 +13,11 @@ use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\PaymentMethod;
 use App\Domain\Finance\ReversalKind;
 use App\Domain\Finance\TransactionType;
+use App\Domain\Identity\Contracts\BranchScoped;
 use App\Domain\Identity\Models\User;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -52,6 +55,12 @@ class AssistancePaymentService extends TransactionService
         $this->ensure($closed === null || $date > $closed, 'distributed_on', "The books are closed through {$closed}. Money is only delivered after that.");
     }
 
+    /** A voucher is not paid from an account, so the right to spend is checked where the family or beneficiary is. */
+    public function authorizeVoucher(User $actor, BranchScoped $subject): void
+    {
+        Gate::forUser($actor)->authorize(self::PAY, $subject);
+    }
+
     /** The account that will pay, locked before anything is saved. */
     public function payer(User $actor, string $accountId, string $method): FinancialAccount
     {
@@ -80,13 +89,18 @@ class AssistancePaymentService extends TransactionService
     {
         $isPaid = self::isPaidAtHandover($distribution->kind, $distribution->delivery_method);
         $isRefund = $isPaid && ($attributes['kind'] ?? null) === ReversalKind::Refund->value;
-        $isEarlier = $distribution->distributed_on->toDateString() < $setup->starts_on->toDateString();
+        $start = $setup->starts_on->toDateString();
+        $made = $distribution->distributed_on->toDateString();
+        $isEarlier = $made < $start;
+        $returnedOn = $attributes['returned_on'] ?? null;
+        // The money was there again when finance started, so the opening balances already hold it.
+        $isIncluded = $isRefund && $isEarlier && Validator::make(['date' => $returnedOn], ['date' => ['required', 'date_format:Y-m-d', "before:{$start}"]])->passes();
 
         return Validator::make($attributes, [
             'kind' => ['required', Rule::enum(ReversalKind::class)],
             // A correction goes back to the account that paid, on the day of the delivery if it is still open.
-            'returned_on' => $isRefund ? ['required', ...$this->dateRules(), "after_or_equal:{$distribution->distributed_on->toDateString()}"] : ['prohibited'],
-            'account_id' => $isRefund ? [$isEarlier ? 'required' : 'nullable', 'uuid'] : ['prohibited'],
+            'returned_on' => $isRefund ? ['required', ...($isIncluded ? [] : $this->dateRules()), "after_or_equal:{$made}"] : ['prohibited'],
+            'account_id' => $isRefund && ! $isIncluded ? [$isEarlier ? 'required' : 'nullable', 'uuid'] : ['prohibited'],
         ])->validate();
     }
 
@@ -95,7 +109,8 @@ class AssistancePaymentService extends TransactionService
     {
         $payment = $distribution->payment;
 
-        if ($payment === null && ($data['kind'] !== ReversalKind::Refund->value || ! self::isPaidAtHandover($distribution->kind, $distribution->delivery_method))) {
+        // Without a payment, only a refund names an account.
+        if ($payment === null && ! isset($data['account_id'])) {
             return [];
         }
 
@@ -124,6 +139,37 @@ class AssistancePaymentService extends TransactionService
             'transaction_date' => $data['returned_on'] ?? $this->correctionDate($payment),
         ]);
         $this->saveAndPost($actor, $distribution, $back, $account);
+    }
+
+    /** The income from a refund that did not happen, with its account locked. Null if there was none. */
+    public function lockIncomeToCorrect(User $actor, Distribution $replaced): ?FinancialTransaction
+    {
+        $income = $replaced->payment;
+
+        if ($income === null) {
+            return null;
+        }
+
+        if ($replaced->reversed_by_user_id === $actor->id) {
+            throw new AuthorizationException('Someone else must correct the refund that you recorded.');
+        }
+
+        $account = $this->lockAccounts($actor, ReversalService::REVERSE, $income->accountIds())->first();
+        $this->ensure($account->is_active, 'account', 'The account that received the refund is not active. Reactivate it first.');
+
+        return $income;
+    }
+
+    /** For a refund whose delivery has just been recorded again. The income stays, and a correction undoes it. */
+    public function correctIncome(User $actor, Distribution $replaced, FinancialTransaction $income): void
+    {
+        $correction = new FinancialTransaction;
+        $correction->forceFill([
+            ...$income->only('type', 'amount', 'currency', 'category_id', 'branch_id'),
+            'source_account_id' => $income->destination_account_id, 'transaction_date' => $this->correctionDate($income),
+            'reverses_transaction_id' => $income->id, 'reversal_kind' => ReversalKind::Correction, 'reversal_reason' => 'The delivery was recorded again.',
+        ]);
+        $this->saveAndPost($actor, $replaced, $correction, FinancialAccount::findOrFail($income->destination_account_id));
     }
 
     private function saveAndPost(User $actor, Distribution $distribution, FinancialTransaction $transaction, FinancialAccount $account): void

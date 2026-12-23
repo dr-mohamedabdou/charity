@@ -4,6 +4,7 @@ namespace App\Domain\Assistance\Models;
 
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\Services\AssistancePaymentService;
+use App\Domain\Finance\TransactionType;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -23,7 +24,7 @@ class Distribution extends RequestRecord
 
     protected function casts(): array
     {
-        return ['distributed_on' => 'date:Y-m-d', 'created_at' => 'datetime', 'reversed_at' => 'datetime'];
+        return ['distributed_on' => 'date:Y-m-d', 'created_at' => 'datetime', 'reversed_at' => 'datetime', 'returned_on' => 'date:Y-m-d'];
     }
 
     /** The payment or, for a delivery made before finance was set up, the return of its money. */
@@ -36,7 +37,8 @@ class Distribution extends RequestRecord
     {
         return Attribute::get(fn () => match (true) {
             ! AssistancePaymentService::isPaidAtHandover($this->kind, $this->delivery_method) => 'no_payment',
-            $this->payment === null => 'not_recorded',
+            // Income from a refund that did not happen, corrected since.
+            $this->payment === null, $this->payment->type === TransactionType::Income && $this->payment->reversal !== null => 'not_recorded',
             $this->reversed_at !== null => 'returned',
             default => 'paid',
         });

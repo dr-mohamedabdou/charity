@@ -304,6 +304,7 @@ erDiagram
   ASSISTANCE_REQUEST_ITEMS ||--o| ASSISTANCE_APPROVED_ITEMS : becomes
   ASSISTANCE_APPROVED_ITEMS ||--o{ ASSISTANCE_ALLOCATIONS : allocated
   ASSISTANCE_REQUESTS ||--o{ ASSISTANCE_DISTRIBUTIONS : fulfilled
+  ASSISTANCE_DISTRIBUTIONS |o--o| ASSISTANCE_DISTRIBUTIONS : replaces
   ASSISTANCE_DISTRIBUTIONS ||--|{ ASSISTANCE_DISTRIBUTION_ITEMS : contains
   ASSISTANCE_ALLOCATIONS ||--o{ ASSISTANCE_DISTRIBUTION_ITEMS : delivered
   ASSISTANCE_ALLOCATIONS ||--o{ ASSISTANCE_ALLOCATION_RELEASES : released
@@ -424,8 +425,10 @@ erDiagram
     string kind
     date distributed_on
     uuid recipient_beneficiary_id FK
+    uuid replaces_distribution_id FK
     timestamp reversed_at
     string reversal_kind
+    date returned_on
   }
   ASSISTANCE_DISTRIBUTION_ITEMS {
     uuid id PK

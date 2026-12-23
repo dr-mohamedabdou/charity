@@ -62,4 +62,11 @@ have not been started.
   organization without any possible start, because what is posted cannot be removed.
 - The reason for reversing a delivery stays with the delivery. Finance only sees that it was reversed.
 - `voucher` pays nothing, so it could be chosen to avoid a payment. The delivery then shows `no_payment`.
+- The review of 6C.1 led to seven changes: recording a delivery from before the start again, corrected mistakes that no longer
+  prevent an opening balance, no posting before the setup, a reserved category, a permission for vouchers, rules for cheques and
+  opening balances, and a rollback that refuses before it changes anything.
+- Refunds stay final, with one exception, approved 2026-12-23: income from a refund of a delivery made before the start is
+  corrected when that delivery is recorded again.
+- Corrections of what was posted earlier are possible before the setup, approved on the same day.
+- Vouchers are not linked to the expense that settles them yet. 6C.2 needs that for a list of unsettled ones.
 - What an account manager typed as an account number is shortened in the account's history as well.

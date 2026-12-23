@@ -12,6 +12,7 @@ use App\Domain\Assistance\Models\DistributionItem;
 use App\Domain\Assistance\Quantity;
 use App\Domain\Assistance\RequestStatus;
 use App\Domain\Beneficiaries\Models\FamilyMember;
+use App\Domain\Finance\Models\FinancialSetup;
 use App\Domain\Finance\Services\AssistancePaymentService;
 use App\Domain\Identity\Models\User;
 use App\Domain\Identity\Services\AccessControl;
@@ -37,7 +38,10 @@ class DistributionService extends RequestService
         parent::__construct($access, $context, $log);
     }
 
-    /** Completes the request when everything approved has been delivered. Once finance is set up, money is paid from an account at the same time. */
+    /**
+     * Completes the request when everything approved has been delivered. Once finance is set up, money is paid
+     * from an account at the same time, except for what is recorded again from before then.
+     */
     public function deliver(User $actor, AssistanceRequest $request, array $attributes): Distribution
     {
         return $this->transaction(function () use ($actor, $request, $attributes) {
@@ -46,13 +50,15 @@ class DistributionService extends RequestService
             $data = Validator::make($attributes, [
                 'distributed_on' => $this->pastDate(),
                 'delivery_method' => ['required', Rule::in(array_merge(...array_values(self::METHODS)))],
-                'payment_reference' => ['nullable', 'string', 'max:100'],
+                // The number, for a cheque.
+                'payment_reference' => ['nullable', 'required_if:delivery_method,cheque', 'string', 'max:100'],
                 'recipient_beneficiary_id' => ['nullable', 'required_without:recipient_name', 'prohibits:recipient_name', 'uuid'],
                 'recipient_name' => ['nullable', 'string', 'max:255'],
                 'recipient_relationship' => ['nullable', 'required_with:recipient_name', 'prohibits:recipient_beneficiary_id', 'string', 'max:100'],
                 'acknowledgement' => ['required', Rule::in(self::ACKNOWLEDGEMENTS)],
                 'notes' => ['nullable', 'string', 'max:5000'],
                 'account_id' => ['nullable', 'uuid'],
+                'replaces_distribution_id' => ['nullable', 'uuid'],
                 'client_reference' => ['required', 'uuid'],
                 'items' => ['required', 'array', 'list', 'max:50'],
                 'items.*.allocation_id' => ['required', 'uuid', 'distinct:ignore_case'],
@@ -84,14 +90,21 @@ class DistributionService extends RequestService
             $this->ensure(in_array($data['delivery_method'], self::METHODS[$kinds[0]], true), 'delivery_method', 'This method does not suit what is delivered.');
 
             $setup = $kinds[0] === AssistanceRequestItem::MONEY ? $this->payments->setup() : null;
-            $isPaid = $setup !== null && AssistancePaymentService::isPaidAtHandover($kinds[0], $data['delivery_method']);
+            $replaced = isset($data['replaces_distribution_id']) ? $this->lockReplaced($request, $setup, $data, $items) : null;
+            $isPaid = $setup !== null && $replaced === null && AssistancePaymentService::isPaidAtHandover($kinds[0], $data['delivery_method']);
             $this->ensure($isPaid || $accountId === null, 'account_id', 'Nothing is paid from an account for this delivery.');
             $this->ensure(! $isPaid || $accountId !== null, 'account_id', 'Choose the account that pays.');
             $account = $isPaid ? $this->payments->payer($actor, $accountId, $data['delivery_method']) : null;
 
-            if ($setup !== null) {
+            if ($setup !== null && $data['delivery_method'] === 'voucher') {
+                $this->payments->authorizeVoucher($actor, $request->subject());
+            }
+
+            if ($setup !== null && $replaced === null) {
                 $this->payments->ensureOpen($data['distributed_on']);
             }
+
+            $returned = $replaced === null ? null : $this->payments->lockIncomeToCorrect($actor, $replaced);
 
             $distribution = new Distribution;
             $distribution->forceFill([...$data, 'kind' => $kinds[0], 'assistance_request_id' => $request->id, 'recorded_by_user_id' => $actor->id])->save();
@@ -106,6 +119,10 @@ class DistributionService extends RequestService
             if ($account !== null) {
                 // PostgreSQL has filled in the branch.
                 $this->payments->pay($actor, $setup, $distribution->refresh(), $account);
+            }
+
+            if ($returned !== null) {
+                $this->payments->correctIncome($actor, $replaced, $returned);
             }
 
             if ($this->isFullyDelivered($request)) {
@@ -141,7 +158,8 @@ class DistributionService extends RequestService
                 $accounts = $this->payments->accountsToUndo($actor, $distribution, $input);
             }
 
-            $distribution->forceFill(['reversed_at' => now(), 'reversed_by_user_id' => $actor->id, 'reversal_reason' => $reason, 'reversal_kind' => $input['kind']])->save();
+            $distribution->forceFill(['reversed_at' => now(), 'reversed_by_user_id' => $actor->id, 'reversal_reason' => $reason,
+                'reversal_kind' => $input['kind'], 'returned_on' => $input['returned_on'] ?? null])->save();
 
             foreach ($accounts as $account) {
                 $this->payments->undo($actor, $setup, $distribution, $account, $input);
@@ -152,6 +170,31 @@ class DistributionService extends RequestService
 
             return $distribution->refresh()->load('items');
         }, 'status', 'The request was changed by someone else. Reload and try again.');
+    }
+
+    /**
+     * The reversed delivery, made before the start of finance, that is recorded again. Nothing is paid for it,
+     * so it is dated before the start as well, and is never larger than what was recorded at first.
+     */
+    private function lockReplaced(AssistanceRequest $request, ?FinancialSetup $setup, array $data, array $items): Distribution
+    {
+        $this->ensure($setup !== null, 'replaces_distribution_id', 'Finance has not been started. Record the delivery as usual.');
+        $start = $setup->starts_on->toDateString();
+        $replaced = Distribution::whereKey($data['replaces_distribution_id'])->where('assistance_request_id', $request->id)->where('kind', AssistanceRequestItem::MONEY)
+            ->whereNotNull('reversed_at')->where('distributed_on', '<', $start)->first();
+        $this->ensure($replaced !== null, 'replaces_distribution_id', 'Choose a reversed delivery of money of this request that was made before finance was started.');
+        $this->ensure(Distribution::where('replaces_distribution_id', $replaced->id)->doesntExist(), 'replaces_distribution_id', 'This delivery has already been recorded again.');
+        $this->ensure($data['distributed_on'] < $start, 'distributed_on', "The date must be before {$start}, when finance was started.");
+        $first = $replaced;
+
+        while ($first->replaces_distribution_id !== null) {
+            $first = Distribution::findOrFail($first->replaces_distribution_id);
+        }
+
+        $total = fn (iterable $quantities) => collect($quantities)->sum(Quantity::hundredths(...));
+        $this->ensure($total(array_column($items, 'quantity')) <= $total($first->items->pluck('quantity')), 'items', 'This is more than was recorded at first.');
+
+        return $replaced;
     }
 
     /** Approving and handing over need two people. */

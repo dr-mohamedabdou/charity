@@ -71,6 +71,7 @@ requests waiting there stay until someone gets the role, or are withdrawn and ma
 - Releasing an allocation gives back what has not been delivered. Closing a request releases everything that is left.
   Every release and closing is kept as its own record, with its reason.
 - A wrong delivery is **reversed** once, with a reason, and stays visible. The request opens again.
+- A cheque needs its number, in `payment_reference`.
 - Allocations and deliveries carry a `client_reference`, a UUID chosen by the client, so that a repeated submission is
   refused instead of saved twice.
 
@@ -213,6 +214,9 @@ Nothing changes until an organization is [set up](finance.md#setup). From then o
 | Allocation | Nothing is reserved or paid |
 | Delivery of `kind` `money` | [Pays at the same moment](finance.md#payments-of-assistance), from the `account_id` given; except vouchers |
 | Reversal of one | Someone else, with a `kind`; the money goes back at the same moment |
+| A wrong delivery from before the start | [Recorded again](finance.md#mistakes-from-before-the-start) by naming the reversed one; nothing is paid |
+| Vouchers for money | Nothing is paid, but handing them out needs `financial_transactions.record_expense` |
 | Goods | As before |
 
-`payment_status` says whether a delivery was paid. Deliveries of money cannot be dated in closed books, and so not before the start.
+`payment_status` says whether a delivery was paid. Apart from
+replacements, deliveries of money cannot be dated in closed books, and so not before the start.

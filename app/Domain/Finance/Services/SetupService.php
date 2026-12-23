@@ -7,11 +7,8 @@ use App\Domain\Finance\Models\FinancialCategory;
 use App\Domain\Finance\Models\FinancialClosing;
 use App\Domain\Finance\Models\FinancialSetup;
 use App\Domain\Finance\Models\FinancialTransaction;
-use App\Domain\Finance\ReversalKind;
-use App\Domain\Finance\TransactionStatus;
 use App\Domain\Finance\TransactionType;
 use App\Domain\Identity\Models\User;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Validator;
 
@@ -50,7 +47,7 @@ class SetupService extends ClosingService
 
             $this->ensure(Distribution::where('kind', 'money')->where('delivery_method', '<>', 'voucher')->whereNull('reversed_at')->where('distributed_on', '>=', $start)->doesntExist(),
                 'starts_on', 'Money was already delivered on or after this day. Choose a later one.');
-            $this->ensure($this->standingBefore($start)->doesntExist(),
+            $this->ensure(FinancialTransaction::standingBefore($start)->doesntExist(),
                 'starts_on', 'Transactions were already posted before this day. Choose an earlier one, or correct them first.');
             $lastDay = Date::parse($start)->subDay()->toDateString();
             $this->ensureDraftsAreKnown($attributes, $lastDay);
@@ -65,14 +62,5 @@ class SetupService extends ClosingService
 
             return $setup->refresh();
         }, 'starts_on', 'This organization is already set up.');
-    }
-
-    /** Posted earlier, except mistakes that were corrected earlier as well. */
-    private function standingBefore(string $start): Builder
-    {
-        return FinancialTransaction::where('status', TransactionStatus::Posted)->where('transaction_date', '<', $start)
-            ->where(fn (Builder $query) => $query->whereNull('reversal_kind')->orWhere('reversal_kind', ReversalKind::Refund))
-            ->whereDoesntHave('reversal', fn (Builder $reversal) => $reversal->where('status', TransactionStatus::Posted)
-                ->where('reversal_kind', ReversalKind::Correction)->where('transaction_date', '<', $start));
     }
 }

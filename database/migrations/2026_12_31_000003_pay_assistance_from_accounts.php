@@ -190,11 +190,14 @@ return new class extends Migration
             SQL);
     }
 
-    /** Only while nothing was paid, reversed or delivered in the new ways. */
+    /** Only while no organization is set up, and nothing was paid, reversed or delivered in the new ways. */
     public function down(): void
     {
         DB::unprepared(<<<'SQL'
             -- Constraints check every row. A query would see none, because row-level security applies to the owner too.
+            -- A setup would refuse the next step back, and leave deliveries of money without payments.
+            ALTER TABLE financial_setups ADD CONSTRAINT financial_setups_none_check CHECK (false);
+            ALTER TABLE financial_setups DROP CONSTRAINT financial_setups_none_check;
             ALTER TABLE financial_transactions ADD CONSTRAINT financial_transactions_no_deliveries_check CHECK (assistance_distribution_id IS NULL);
             ALTER TABLE assistance_distributions ADD CONSTRAINT assistance_distributions_no_reversal_kind_check CHECK (reversal_kind IS NULL);
             DROP TRIGGER financial_transactions_payer ON financial_transactions;

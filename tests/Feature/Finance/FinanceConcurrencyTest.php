@@ -89,7 +89,7 @@ class FinanceConcurrencyTest extends FinanceTestCase
         $this->assertSame('done', $this->outcome($closing));
 
         // A posting waits for a closing that has begun, and is then refused, also without the application.
-        $this->withDatabaseTenant($this->tenantA, fn () => DB::table('financial_closings')->insert(['tenant_id' => $this->tenantA->id, 'closed_through' => null, 'reason' => 'x', 'closed_by_user_id' => $this->admin->id]));
+        $this->withDatabaseTenant($this->tenantA, fn () => DB::table('financial_closings')->insert(['tenant_id' => $this->tenantA->id, 'closed_through' => '1999-12-31', 'reason' => 'x', 'closed_by_user_id' => $this->admin->id]));
         [$closing, $posting] = [$this->connect(), $this->connect()];
         pg_query_params($closing, "insert into financial_closings (tenant_id, closed_through, closed_by_user_id) values ($1, '2026-06-12', $2)", [$this->tenantA->id, $this->admin->id]);
         pg_send_query_params($posting, $post, [2, $this->poster->id, $second]);

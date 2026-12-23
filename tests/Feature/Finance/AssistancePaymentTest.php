@@ -37,7 +37,7 @@ class AssistancePaymentTest extends PaymentTestCase
 
         $first = $this->pay(400, ['account_id' => $box->id, 'distributed_on' => '2026-06-19']);
         $this->assertSame('paid', $first->payment_status);
-        $this->pay(500, ['account_id' => $bank->id, 'delivery_method' => 'cheque']);
+        $this->pay(500, ['account_id' => $bank->id, 'delivery_method' => 'cheque', 'payment_reference' => '0001']);
         $this->assertSame([10000, 20000], [$this->balance($box), $this->balance($bank)]);
         $this->assertSame('approved', $this->statusOf($this->request));
         $this->pay(100, ['account_id' => $bank->id, 'delivery_method' => 'other']);
@@ -74,6 +74,43 @@ class AssistancePaymentTest extends PaymentTestCase
         $this->assertSame(100000, $this->balance($box));
     }
 
+    public function test_vouchers_for_money_need_the_right_to_spend_in_the_branch(): void
+    {
+        $user = fn (string $name, array $permissions, array $branches = ['A1']) => $this->createUser($this->tenantA, "{$name}@a.test", $permissions, $branches);
+        $deliverer = $user('deliverer', ['assistance_distributions.record']);
+        $voucher = ['delivery_method' => 'voucher'];
+        $this->pay(1, [...$voucher, 'distributed_on' => '2026-06-17'], $deliverer);
+        $this->setUpFinance();
+        $this->assertForbidden(fn () => $this->pay(1, $voucher, $deliverer));
+        $this->assertForbidden(fn () => $this->pay(1, $voucher, $user('far', ['assistance_distributions.record', 'financial_transactions.record_expense'], ['A2'])));
+        $this->assertSame('no_payment', $this->pay(1, $voucher, $user('near', ['assistance_distributions.record', 'financial_transactions.record_expense']))->payment_status);
+        $goods = $this->act(DistributionService::class, 'deliver', $deliverer, $this->request, $this->delivery([$this->boxes->id => 1], $voucher));
+        $this->assertSame('no_payment', $goods->payment_status);
+    }
+
+    /** The bank says 1000 at the start, but a cheque of 100 from before it has not been cashed. */
+    public function test_cheques_that_were_not_cashed_at_the_start(): void
+    {
+        $cheque = ['delivery_method' => 'cheque', 'payment_reference' => '0001'];
+        foreach ([null, ' '] as $number) {
+            $this->assertInvalid('payment_reference', fn () => $this->pay(100, [...$cheque, 'payment_reference' => $number]));
+        }
+        [$cashed, $bounced] = [$this->pay(100, [...$cheque, 'distributed_on' => '2026-06-17']), $this->pay(100, [...$cheque, 'distributed_on' => '2026-06-17'])];
+        $this->setUpFinance();
+        $bank = $this->account('BANK', 0, ['type' => 'bank']);
+        $poster = $this->createUser($this->tenantA, 'poster@a.test', ['financial_transactions.post', 'financial_accounts.oversee'], ['A1']);
+        // By the rule: what was there when the day began, less both cheques.
+        $opening = $this->act(TransactionService::class, 'recordOpeningBalance', $this->admin, $bank, ['amount' => 800, 'transaction_date' => '2026-06-18', 'client_reference' => (string) Str::uuid()]);
+        $this->act(TransactionService::class, 'post', $poster, $opening, ['version' => 1]);
+        $later = $this->pay(50, [...$cheque, 'account_id' => $bank->id, 'distributed_on' => '2026-06-18']);
+        // The bank now has 1000 - 100 - 50.
+        $this->reverse($bounced, ['kind' => 'refund', 'returned_on' => '2026-06-20', 'account_id' => $bank->id]);
+        $this->assertSame(85000, $this->balance($bank));
+        $this->reverse($later, ['kind' => 'refund', 'returned_on' => '2026-06-20']);
+        $this->assertSame(90000, $this->balance($bank));
+        $this->assertSame('not_recorded', $this->fresh($cashed)->payment_status);
+    }
+
     public function test_without_setup_nothing_changes(): void
     {
         $box = $this->account('BOX', 1000);
@@ -98,7 +135,7 @@ class AssistancePaymentTest extends PaymentTestCase
         $before = $this->everything();
 
         foreach ([[null, 'cash'], [$foreign, 'cash'], [$ended, 'cash'], [$bank, 'cash'], [$wallet, 'cash'], [$box, 'bank_transfer'], [$box, 'other'], [$bank, 'e_wallet'], [$wallet, 'cheque']] as [$account, $method]) {
-            $this->assertInvalid('account_id', fn () => $this->pay(5, ['account_id' => $account?->id, 'delivery_method' => $method]));
+            $this->assertInvalid('account_id', fn () => $this->pay(5, ['account_id' => $account?->id, 'delivery_method' => $method, 'payment_reference' => '0001']));
         }
         $this->assertInvalid('amount', fn () => $this->pay('100.01', ['account_id' => $box->id]));
         $this->assertInvalid('account', fn () => $this->pay(5, ['account_id' => (string) Str::uuid()]));
@@ -204,7 +241,7 @@ class AssistancePaymentTest extends PaymentTestCase
         $this->assertSame(10000, $this->balance($box));
 
         $this->assertInvalid('account_id', fn () => $this->reverse($returned, ['kind' => 'refund', 'returned_on' => '2026-06-19']));
-        $this->assertInvalid('returned_on', fn () => $this->reverse($returned, ['kind' => 'refund', 'returned_on' => '2026-06-17', 'account_id' => $box->id]));
+        $this->assertInvalid('returned_on', fn () => $this->reverse($returned, ['kind' => 'refund', 'returned_on' => '2026-06-16']));
         $this->assertSame('returned', $this->reverse($returned, ['kind' => 'refund', 'returned_on' => '2026-06-19', 'account_id' => $box->id])->payment_status);
         $this->assertSame(30000, $this->balance($box));
         $income = $this->paymentOf($returned);

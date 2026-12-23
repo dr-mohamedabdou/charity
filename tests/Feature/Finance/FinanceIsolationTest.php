@@ -16,6 +16,9 @@ class FinanceIsolationTest extends FinanceTestCase
 
     private const TABLES = ['financial_accounts', 'financial_account_assignments', 'financial_account_events', 'financial_categories', 'financial_closings', 'financial_setups', 'financial_transactions'];
 
+    /** By the rows below. */
+    protected bool $isSetUp = false;
+
     /** Rows of tenants A and B by table. */
     private array $a;
 

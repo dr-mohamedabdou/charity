@@ -5,7 +5,9 @@ namespace Tests\Feature\Finance;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\Services\AccountService;
+use App\Domain\Finance\Services\CategoryService;
 use App\Domain\Finance\Services\ReversalService;
+use App\Domain\Finance\Services\SetupService;
 use App\Domain\Finance\Services\TransactionService;
 use App\Domain\Identity\Models\User;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +19,9 @@ abstract class FinanceTestCase extends BeneficiariesTestCase
 {
     protected User $poster;
 
+    /** Whether finance is set up already, long ago. */
+    protected bool $isSetUp = true;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -25,6 +30,16 @@ abstract class FinanceTestCase extends BeneficiariesTestCase
         $this->poster = $this->createUser($this->tenantA, 'poster@a.test', [
             'financial_accounts.view', 'financial_accounts.view_balances', 'financial_accounts.oversee', 'financial_transactions.view', 'financial_transactions.post',
         ], ['A1']);
+
+        if ($this->isSetUp) {
+            $this->setUpFinance();
+        }
+    }
+
+    protected function setUpFinance(): void
+    {
+        $category = fn (string $direction) => $this->act(CategoryService::class, 'create', $this->admin, ['code' => "SETUP-{$direction}", 'name' => 'n', 'direction' => $direction])->id;
+        $this->act(SetupService::class, 'setUp', $this->admin, ['starts_on' => '2000-01-01', 'assistance_category_id' => $category('expense'), 'refund_category_id' => $category('income')]);
     }
 
     protected function act(string $service, string $method, User $actor, mixed ...$arguments): mixed

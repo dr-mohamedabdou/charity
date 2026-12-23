@@ -187,7 +187,8 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
                 'request_item_id, revision_id > assistance_request_items', 'request_item_id, requested_quantity > assistance_request_items',
             ],
             'assistance_allocations' => ['approved_item_id, assistance_request_id > assistance_approved_items', 'branch_id > branches', 'allocated_by_user_id > users'],
-            'assistance_distributions' => ['assistance_request_id > assistance_requests', 'branch_id > branches', 'recipient_beneficiary_id > beneficiaries', 'recorded_by_user_id > users', 'reversed_by_user_id > users'],
+            'assistance_distributions' => ['assistance_request_id > assistance_requests', 'branch_id > branches', 'recipient_beneficiary_id > beneficiaries', 'recorded_by_user_id > users', 'reversed_by_user_id > users',
+                'replaces_distribution_id, assistance_request_id > assistance_distributions'],
             'assistance_distribution_items' => ['distribution_id, assistance_request_id > assistance_distributions', 'allocation_id, assistance_request_id > assistance_allocations'],
         ] as $table => $keys) {
             array_push($expected, ...array_map(fn ($key) => "{$table}: {$key}", $keys));
@@ -432,7 +433,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             'approval_workflow_versions' => 'published_at published_by_user_id updated_at',
             'approval_workflows' => 'is_active name updated_at',
             'assistance_allocations' => 'updated_at',
-            'assistance_distributions' => 'reversal_kind reversal_reason reversed_at reversed_by_user_id updated_at',
+            'assistance_distributions' => 'returned_on reversal_kind reversal_reason reversed_at reversed_by_user_id updated_at',
             'assistance_request_revisions' => 'eligibility_decision_id notes reason submitted_at submitted_by_user_id updated_at',
             'assistance_requests' => 'priority request_number status updated_at',
         ], $privileges('UPDATE'));

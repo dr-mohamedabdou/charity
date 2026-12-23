@@ -97,7 +97,7 @@ class IncomeExpenseTransferTest extends FinanceTestCase
         $this->assertForbidden(fn () => $update($this->entry('expense', $box, 5), $colleague));
 
         // A category that was deactivated meanwhile can stay, but not be chosen.
-        $this->asTenant($this->tenantA, fn () => DB::table('financial_categories')->update(['is_active' => false]));
+        $this->asTenant($this->tenantA, fn () => DB::table('financial_categories')->where('code', 'expense')->update(['is_active' => false]));
         $this->assertSame(3, $update($this->entry('expense', $box, 7))->version);
         $this->assertInvalid('category_id', fn () => $this->recorded('expense', $box, 5));
     }

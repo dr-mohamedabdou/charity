@@ -72,16 +72,31 @@ abstract class PaymentTestCase extends AssistanceTestCase
     /** Income written and posted directly. */
     protected function posted(FinancialAccount $account, int $amount, string $date, array $attributes = []): string
     {
-        return $this->withDatabaseTenant($this->tenantA, function () use ($account, $amount, $date, $attributes) {
+        $id = $this->withDatabaseTenant($this->tenantA, function () use ($account, $amount, $date, $attributes) {
             $id = (string) Str::uuid();
             DB::table('financial_transactions')->insert([
                 'id' => $id, 'tenant_id' => $this->tenantA->id, 'type' => 'income', 'transaction_date' => $date, 'amount' => $amount, 'currency' => 'EGP',
                 'destination_account_id' => $account->id, 'category_id' => $this->category('income', 'other'), 'client_reference' => (string) Str::uuid(),
                 'recorded_by_user_id' => $this->admin->id, ...$attributes,
             ]);
-            $this->markPosted($id);
 
             return $id;
+        });
+        $isAllowed = ($attributes['reversal_kind'] ?? null) === 'correction' || $this->rows('financial_setups') !== [];
+        $isAllowed ? $this->withDatabaseTenant($this->tenantA, fn () => $this->markPosted($id)) : $this->postAsBefore($id);
+
+        return $id;
+    }
+
+    /** Posted before the rule that finance is set up first, by an earlier version. */
+    protected function postAsBefore(string $id): void
+    {
+        $this->owner()->transaction(function ($owner) use ($id) {
+            $owner->select("select set_config('app.current_tenant_id', ?, true)", [$this->tenantA->id]);
+            $owner->statement('alter table financial_transactions disable trigger financial_transactions_setup');
+            $this->assertSame(1, $owner->table('financial_transactions')->where('id', $id)->update(['status' => 'posted', 'posted_by_user_id' => $this->checker->id,
+                'posted_at' => now(), 'transaction_number' => $owner->table('financial_transactions')->max('transaction_number') + 1]));
+            $owner->statement('alter table financial_transactions enable trigger financial_transactions_setup');
         });
     }
 

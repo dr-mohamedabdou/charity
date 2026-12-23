@@ -50,9 +50,9 @@ class SetupTest extends PaymentTestCase
         $this->assertInvalid('starts_on', fn () => $this->setUpFinance(['starts_on' => '2026-06-19']));
         $this->assertSqlState('23514', fn () => $this->setUpDirectly('2026-06-19'));
 
-        // A correction on the same day leaves nothing behind; one dated after the start, or a refund, does.
+        // A correction on the same day leaves nothing behind; one dated after the start does.
         $reverse = ['destination_account_id' => null, 'source_account_id' => $box->id, 'branch_id' => $box->branch_id, 'reverses_transaction_id' => $posted, 'reversal_reason' => 'x'];
-        foreach ([['correction', '2026-06-19'], ['refund', '2026-06-18']] as [$kind, $date]) {
+        foreach ([['correction', '2026-06-19']] as [$kind, $date]) {
             $this->undone(function () use ($box, $reverse, $kind, $date) {
                 $this->posted($box, 5, $date, [...$reverse, 'reversal_kind' => $kind]);
                 $this->assertInvalid('starts_on', fn () => $this->setUpFinance(['starts_on' => '2026-06-19']));

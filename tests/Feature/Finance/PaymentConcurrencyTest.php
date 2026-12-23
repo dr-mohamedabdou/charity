@@ -3,9 +3,12 @@
 namespace Tests\Feature\Finance;
 
 use App\Domain\Assistance\Models\AssistanceRequest;
+use App\Domain\Assistance\Services\DistributionService;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Services\ClosingService;
 use Closure;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use PgSql\Connection;
 use Symfony\Component\Process\Process;
 use Tests\Feature\RunsConcurrently;
@@ -134,6 +137,81 @@ class PaymentConcurrencyTest extends PaymentTestCase
         $this->assertSame([], $this->rows('financial_setups'));
     }
 
+    public function test_a_refund_is_corrected_once_by_two_replacements_at_once(): void
+    {
+        [$first, $second] = [$this->deliver($this->request, [$this->money->id => 300], ['distributed_on' => '2026-06-17']), $this->deliver($this->request, [$this->money->id => 200], ['distributed_on' => '2026-06-17'])];
+        $this->setUpFinance();
+        $box = $this->account('BOX', 1000);
+        $reverser = $this->createUser($this->tenantA, 'back@a.test', ['assistance_distributions.reverse', 'financial_transactions.reverse', 'financial_accounts.oversee'], ['A1']);
+        foreach ([$first, $second] as $old) {
+            $this->act(DistributionService::class, 'reverse', $reverser, $old, ['kind' => 'refund', 'returned_on' => now()->toDateString(), 'account_id' => $box->id, 'reason' => 'x']);
+        }
+        $this->assertSame(150000, $this->balance($box));
+        $again = fn ($old, int $amount) => $this->startProcess('pay', $this->request->id, json_encode($this->delivery([$this->money->id => $amount], ['distributed_on' => '2026-06-17', 'replaces_distribution_id' => $old->id])));
+        $this->assertSame(['done', 'refused'], $this->together($this->lockFamily(), fn () => [$again($first, 300), $again($first, 300)]));
+        $this->assertSame(120000, $this->balance($box));
+
+        // With a payment and a closing in between, which all use the same account or books.
+        $this->assertSame(['done', 'done', 'done'], $this->together($this->lockAccount($box), fn () => [$again($second, 200), $this->paying($box, 400)],
+            fn () => [$this->startProcess('close-books', now()->subDay()->toDateString(), '0')]));
+        $this->assertSame(60000, $this->balance($box));
+        $this->assertCount(2, array_filter($this->rows('financial_transactions'), fn ($row) => $row->reversal_kind === 'correction'));
+    }
+
+    public function test_a_correction_and_a_setup_wait_for_each_other(): void
+    {
+        [$start, $earlier] = [now()->toDateString(), now()->subDays(3)->toDateString()];
+        $box = $this->account('BOX');
+        $post = "update financial_transactions set status = 'posted', transaction_number = $1, posted_at = now(), posted_by_user_id = $2 where id = $3";
+        $draft = function (string $original) use ($box, $earlier) {
+            $id = (string) Str::uuid();
+            $this->withDatabaseTenant($this->tenantA, fn () => DB::table('financial_transactions')->insert(['id' => $id, 'tenant_id' => $this->tenantA->id, 'type' => 'income', 'transaction_date' => $earlier, 'amount' => 5, 'currency' => 'EGP',
+                'source_account_id' => $box->id, 'category_id' => $this->category('income', 'other'), 'branch_id' => $box->branch_id, 'client_reference' => (string) Str::uuid(), 'recorded_by_user_id' => $this->admin->id,
+                'reverses_transaction_id' => $original, 'reversal_kind' => 'correction', 'reversal_reason' => 'x']));
+
+            return $id;
+        };
+        $setUp = fn () => $this->startProcess('set-up', json_encode($this->setupInput(['starts_on' => $start])), '');
+        $mistake = $draft($this->posted($box, 5, $earlier));
+
+        // A setup waits. If the correction fails after all, the mistake still stands.
+        foreach ([['rollback', 'refused'], ['commit', 'done']] as [$end, $outcome]) {
+            $correcting = $this->connect();
+            pg_query_params($correcting, $post, [2, $this->checker->id, $mistake]);
+            $setup = $setUp();
+            $this->waitUntilBlocked(1);
+            pg_query($correcting, $end);
+            $this->assertSame($outcome, $this->outcome($setup));
+        }
+        $this->assertSame(0, $this->balance($box));
+        $this->assertCount(1, $this->rows('financial_setups'));
+    }
+
+    public function test_postings_wait_for_a_setup_that_has_begun(): void
+    {
+        [$start, $earlier] = [now()->toDateString(), now()->subDays(3)->toDateString()];
+        $box = $this->account('BOX');
+        $input = $this->setupInput(['starts_on' => $start]);
+        $row = ['tenant_id' => $this->tenantA->id, 'amount' => 5, 'currency' => 'EGP', 'recorded_by_user_id' => $this->admin->id];
+        [$late, $ordinary] = [(string) Str::uuid(), (string) Str::uuid()];
+        $this->withDatabaseTenant($this->tenantA, function () use ($box, $input, $row, $late, $ordinary, $start, $earlier) {
+            DB::table('financial_transactions')->insert([...$row, 'id' => $late, 'type' => 'income', 'transaction_date' => $earlier, 'destination_account_id' => $box->id, 'category_id' => $this->category('income', 'other'), 'client_reference' => (string) Str::uuid()]);
+            // An expense in the category that becomes reserved.
+            DB::table('financial_transactions')->insert([...$row, 'id' => $ordinary, 'type' => 'expense', 'transaction_date' => $start, 'source_account_id' => $box->id, 'category_id' => $input['assistance_category_id'], 'client_reference' => (string) Str::uuid()]);
+        });
+        $setup = $this->connect();
+        pg_query_params($setup, 'insert into financial_closings (tenant_id, closed_through, closed_by_user_id) values ($1, $2::date - 1, $3)', [$this->tenantA->id, $start, $this->admin->id]);
+        pg_query_params($setup, 'insert into financial_setups (tenant_id, starts_on, assistance_category_id, refund_category_id, set_up_by_user_id) values ($1, $2, $3, $4, $5)',
+            [$this->tenantA->id, $start, $input['assistance_category_id'], $input['refund_category_id'], $this->admin->id]);
+        $this->admin = $this->createUser($this->tenantA, 'poster@a.test', ['financial_transactions.post', 'financial_accounts.oversee'], ['A1']);
+        $processes = [$this->startProcess('post-transaction', $late, '1'), $this->startProcess('post-transaction', $ordinary, '1')];
+        $this->waitUntilBlocked(2);
+        pg_query($setup, 'commit');
+        // Before the start the books are closed, and after it the category is reserved.
+        $this->assertSame(['refused', 'refused'], array_map($this->outcome(...), $processes));
+        $this->assertSame(0, $this->balance($box));
+    }
+
     private function input(FinancialAccount $box, int $amount, ?string $allocation = null): string
     {
         return json_encode($this->delivery([$allocation ?? $this->money->id => $amount], ['delivery_method' => 'cash', 'account_id' => $box->id]));
@@ -179,10 +257,11 @@ class PaymentConcurrencyTest extends PaymentTestCase
     }
 
     /** The processes wait at the gate, and then go on together. */
-    private function together(Connection $gate, Closure $start): array
+    private function together(Connection $gate, Closure $start, ?Closure $also = null): array
     {
         $processes = $start();
         $this->waitUntilBlocked(count($processes));
+        $processes = [...$processes, ...($also === null ? [] : $also())];
         pg_query($gate, 'commit');
         $outcomes = array_map($this->outcome(...), $processes);
         sort($outcomes);

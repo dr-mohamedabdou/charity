@@ -6,8 +6,10 @@ use App\Domain\Assistance\Quantity;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialCategory;
 use App\Domain\Finance\Models\FinancialClosing;
+use App\Domain\Finance\Models\FinancialSetup;
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\PaymentMethod;
+use App\Domain\Finance\ReversalKind;
 use App\Domain\Finance\TransactionStatus;
 use App\Domain\Finance\TransactionType;
 use App\Domain\Identity\Models\User;
@@ -29,6 +31,8 @@ class TransactionService extends FinanceService
     public const VIEW_SENSITIVE = 'financial_transactions.view_sensitive';
 
     public const POST = 'financial_transactions.post';
+
+    private const RESERVED = 'Only deliveries of assistance use this category. Choose another one.';
 
     private const CHANGED = 'The transaction was changed by someone else. Reload and try again.';
 
@@ -191,6 +195,7 @@ class TransactionService extends FinanceService
 
         $category = FinancialCategory::where('direction', $type->value)->find($data['category_id']);
         $this->ensure($category !== null && ($category->is_active || $category->id === $presentCategory), 'category_id', "Choose an active category of {$type->value}.");
+        $this->ensure($category->id !== FinancialSetup::first()?->assistance_category_id, 'category_id', self::RESERVED);
         $branch = $accounts[0]->branch_id ?? $data['branch_id'];
         $this->ensure($branch === null || $accounts[0]->branch_id !== null || Branch::active()->whereKey($branch)->exists(), 'branch_id', 'Choose an active branch.');
 
@@ -229,14 +234,23 @@ class TransactionService extends FinanceService
         return $reversal;
     }
 
-    /** @param  list<FinancialTransaction>  $drafts */
+    /**
+     * Also that finance is set up, and that the category is not reserved.
+     *
+     * @param  list<FinancialTransaction>  $drafts
+     */
     protected function ensureBooksAreOpen(array $drafts): void
     {
         // Shared with other postings; a closing waits for it. Taken before the number, always in this order.
         DB::select('select pg_advisory_xact_lock_shared(hashtextextended(?, 0))', [$this->closingLock()]);
         $closed = FinancialClosing::closedThrough();
+        $setup = FinancialSetup::first();
 
         foreach ($drafts as $draft) {
+            // Mistakes that were posted earlier could otherwise prevent any setup.
+            $this->ensure($setup !== null || $draft->reversal_kind === ReversalKind::Correction, 'status', 'Before finance is set up, only corrections are posted.');
+            $this->ensure($draft->reverses_transaction_id !== null || $draft->assistance_distribution_id !== null || $draft->category_id === null
+                || $draft->category_id !== $setup->assistance_category_id, 'category_id', self::RESERVED);
             $this->ensure($closed === null || $draft->transaction_date->toDateString() > $closed, 'transaction_date',
                 "The books are closed through {$closed}. ".($draft->reverses_transaction_id === null ? 'Change the date.' : 'Cancel this reversal and record it again.'));
         }
@@ -251,8 +265,8 @@ class TransactionService extends FinanceService
         if ($isOpening && $transaction->reverses_transaction_id === null) {
             $this->ensure($reversal !== null || FinancialTransaction::standingOpeningOf($account->id)->doesntExist(),
                 'type', 'This account already has an opening balance. Post this together with a reversal of it.');
-            $this->ensure(DB::table('financial_movements')->where('financial_account_id', $account->id)
-                ->where('type', '<>', 'opening_balance')->where('transaction_date', '<', $date)->doesntExist(), 'transaction_date', 'There are transactions before this date.');
+            $this->ensure(FinancialTransaction::touching(FinancialAccount::whereKey($account->id))->where('type', '<>', TransactionType::OpeningBalance)
+                ->standingBefore($date)->doesntExist(), 'transaction_date', 'There are transactions before this date.');
         } elseif (! $isOpening) {
             $this->ensure(FinancialTransaction::standingOpeningOf($account->id)->where('transaction_date', '>', $date)->doesntExist(),
                 'transaction_date', 'The date must not be before the opening balance.');

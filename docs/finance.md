@@ -93,20 +93,27 @@ posted with a date in closed books, so the balances of those days no longer chan
 
 ## Setup
 
-An organization uses finance only after `POST /financial-setup`, once and for good. Until then deliveries work as before.
+An organization uses finance only after `POST /financial-setup`, once and for good. Until then deliveries work as before,
+and **nothing is posted**: accounts, categories and drafts can be prepared. The only exception is a correction of a transaction
+that an earlier version posted, still by two people, because otherwise a mistake could prevent every setup.
 
 1. Create the accounts and categories, and assign people.
 2. Record every delivery of money that was made before the start.
 3. Set up with `starts_on`, today at the latest, `assistance_category_id` (an expense) and `refund_category_id` (income).
-4. Count the money, and have a second person post the opening balances, dated on or after the start.
+4. Have a second person post the opening balances, dated on or after the start.
+
+**The opening balance is what the account held when that day began, less cheques and transfers from before the start that had
+not left it yet.** A bank statement still includes those. An amount counted later in the day does not fit, because that day's
+own transactions would count twice.
 
 - **Deliveries before the start stay as they are.** No payment is ever made for them, because the money counted afterwards
   already lacks what was given out. `payment_status` is `not_recorded`.
 - The books are closed through the day before, and can never be opened further back.
 - It is refused if money was delivered on or after the start (choose a later one), or if transactions were posted before it,
-  except mistakes that were corrected before it as well. Drafts before the start are confirmed with `pending_drafts`.
-- The two categories cannot be deactivated afterwards.
-- After setup, a forgotten or wrong delivery from before the start can be reversed, but not recorded again.
+  except mistakes that were corrected before it as well. Those do not prevent an opening balance either. Drafts before the start are confirmed with `pending_drafts`.
+- The two categories cannot be deactivated afterwards. Only deliveries use the one for assistance; expenses entered by hand need
+  another, so that the same assistance is not paid twice.
+- A delivery from before the start that was forgotten cannot be added. A wrong one can be [recorded again](#mistakes-from-before-the-start).
 
 ## Payments of assistance
 
@@ -117,7 +124,9 @@ at all**: one posted expense with the amount, date, method and branch of the del
   delivery of its own.
 - The account belongs to the branch of the delivery or to the organization, and suits the method: `cash` a cashbox,
   `e_wallet` an e-wallet; `bank_transfer`, `cheque` and `other` a bank.
-- Goods are never paid here. Neither are vouchers for money: record the expense when they are bought or settled.
+- Goods are never paid here. Neither are vouchers for money: record the expense, in another category,
+  when they are bought or settled. Handing one out still needs `financial_transactions.record_expense` in the branch.
+- A cheque needs its number, in `payment_reference`, before the setup as well.
 - The date must be in open books, for vouchers too. Goods do not depend on the books.
 - The person who delivers needs `assistance_distributions.record`, and `financial_transactions.record_expense` for the account.
   They post the payment themselves; the second person is the final approver, who cannot deliver.
@@ -131,10 +140,26 @@ at all**: one posted expense with the amount, date, method and branch of the del
 | `refund` | `returned_on` | The one that paid, or another with `account_id` |
 
 - Always in full. If part of the money came back, reverse the delivery and record the part that was kept.
-- For a delivery made before the start, a `correction` moves no money; a `refund` needs an `account_id` and is recorded as
-  income. If only a part came back, record it as ordinary income instead.
+- **A cheque that bounces or is cancelled** is a `refund`, on the day the money is the organization's again. That is also right for
+  a cheque from before the start, because the opening balance already lacks it.
+- For a delivery made before the start, a `correction` moves no money. A `refund` needs an `account_id` and is recorded as income,
+  unless `returned_on` is before the start: the opening balances hold that money, so it names no account and moves nothing.
+  If only a part came back, record it as ordinary income instead.
 - The payment itself cannot be reversed, edited or cancelled under `/financial-transactions`.
 - Money taken from the wrong account is moved with a transfer.
+
+### Mistakes from before the start
+
+A reversed delivery of money from before the start is recorded again by naming it in `replaces_distribution_id`. It belongs to the
+same request, is dated before the start too, is never larger than what was recorded at first, and pays nothing. Each delivery is
+replaced once; if the replacement is wrong as well, reverse and replace that one. Do this before releasing the allocation, because
+a new allocation is too late for the old date.
+
+**If it had been reversed as a `refund` that did not happen**, recording it again also corrects that income, both or neither. This
+is the only way to undo a refund. It needs `assistance_distributions.record`, `financial_transactions.reverse` and the account, and
+someone other than who recorded the refund. The income stays and a linked correction undoes it, dated like the income or on the
+first open day. It is refused if the account no longer holds the money. If part of the money did come back, replace the delivery
+with what was kept, and record that part as ordinary income.
 
 Finance sees the number of the request, never the recipient or reasons. Assistance sees `payment_status`: `paid`, `returned`,
 `no_payment` (goods and vouchers) or `not_recorded`, never the account or its balance.
@@ -185,10 +210,13 @@ Besides row-level security, forced on all seven tables:
 | Posting, closing and ending an account are refused at any isolation level but `READ COMMITTED`, at which the checks above are certain | Trigger |
 | Only past days are closed; opening again has a reason; no closing is changed or deleted | Trigger, column privileges |
 | A delivery of money and its payment match and are reversed together; nothing else is linked to a payment | Triggers at the end of the transaction, unique index |
-| Whoever pays or takes back is active and has the permissions, branch and account | Trigger |
+| Whoever pays or takes back is active and has the permissions, branch and account; the same for handing out vouchers, without an account | Triggers |
+| Only a reversed delivery from before the start is replaced, once, in its request, and by nothing larger | Triggers, unique index, foreign key |
+| Income from a refund is corrected only together with a replacement, and by someone else | Trigger at the end of the transaction |
+| Before the setup only corrections are posted; after it only deliveries use the category of assistance | Trigger with a shared lock |
 | Someone else reverses a delivery of money, and says why | Trigger |
 | One setup, after closing the days before; no unpaid deliveries after or transactions before it; these days stay closed | Unique key, triggers |
-| A setup or closing and a delivery of money wait for each other | Shared and exclusive lock |
+| A setup or closing and a delivery of money or a posting wait for each other | Shared and exclusive lock |
 | Income and expenses of a branch's account belong to that branch | Trigger |
 | One current assignment per person and one custodian per account | Partial unique indexes |
 
@@ -235,14 +263,17 @@ submission or reversal is not saved or posted twice.
 
 Run the commands where the owner role's credentials are configured, not on a production web or queue server.
 
+**Migrate before the new code is in use.** Without the new tables, deliveries cannot be recorded or listed. The previous version
+works with the new tables as long as no organization is set up.
+
 ```bash
 php artisan migrate --database=pgsql_owner --force
 ```
 
-This runs `2026_12_27_000001`, `2026_12_28_000001`, `2026_12_29_000001`, `2026_12_30_000001` and `2026_12_31_000001` to `2026_12_31_000003`. The first fails, changing nothing, if a request holds money in
+This runs `2026_12_27_000001`, `2026_12_28_000001`, `2026_12_29_000001`, `2026_12_30_000001` and `2026_12_31_000001` to `2026_12_31_000004`. The first fails, changing nothing, if a request holds money in
 another currency or a quantity that is not a number. Do not roll them back once accounts are in use: that deletes them. The third
-refuses to be rolled back while there are reversals of any organization, and the last two while there is a setup, payment,
-cheque or reversal with a kind. No migration changes existing deliveries or sets an organization up.
+refuses to be rolled back while there are reversals of any organization. The last one refuses, before anything is changed, while
+there is a setup, a cheque or a reversal with a kind. No migration changes existing deliveries or sets an organization up.
 
 ```bash
 php artisan db:seed --class=PermissionSeeder --force
@@ -251,7 +282,7 @@ php artisan db:seed --class=PermissionSeeder --force
 Then assign the permissions to roles. At least two people are needed: one records and another posts. People who
 deliver or reverse money also need the financial permission [above](#payments-of-assistance), and the account.
 
-- [ ] `php artisan migrate:status --database=pgsql_owner` shows all seven as `Ran`.
+- [ ] `php artisan migrate:status --database=pgsql_owner` shows all eight as `Ran`.
 - [ ] The query below returns 7 rows, all `t`.
 - [ ] A user with `financial_accounts.view` but no assignment gets an empty list from `GET /financial-accounts`.
 
