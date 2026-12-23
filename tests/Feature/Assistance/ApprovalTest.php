@@ -116,19 +116,21 @@ class ApprovalTest extends AssistanceTestCase
         $this->decideStep($this->checker, $request);
     }
 
-    /** Neither through the application nor with plain queries. */
+    /** Neither through the application nor with plain queries, whatever the decision. */
     private function assertCannotDecide(User $user, AssistanceRequest $request): void
     {
         $this->assertNotContains($request->id, $this->pending($user));
-        $this->assertForbidden(fn () => $this->decideStep($user, $request));
-        $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->withDatabaseTenant($this->tenantA, function () use ($user, $request) {
-            $round = DB::table('approval_requests')->where('assistance_request_id', $request->id)->where('status', 'in_progress')->first();
-            DB::table('approval_actions')->insert([
-                'tenant_id' => $round->tenant_id, 'approval_request_id' => $round->id, 'workflow_version_id' => $round->workflow_version_id,
-                'step_id' => $round->current_step_id, 'submitted_by_user_id' => $round->submitted_by_user_id, 'actor_user_id' => $user->id,
-                'action' => 'approve', 'created_at' => now(),
-            ]);
-        }));
+        foreach (['approve', 'reject', 'return'] as $decision) {
+            $this->assertForbidden(fn () => $this->decideStep($user, $request, $decision), $decision);
+            $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->withDatabaseTenant($this->tenantA, function () use ($user, $request, $decision) {
+                $round = DB::table('approval_requests')->where('assistance_request_id', $request->id)->where('status', 'in_progress')->first();
+                DB::table('approval_actions')->insert([
+                    'tenant_id' => $round->tenant_id, 'approval_request_id' => $round->id, 'workflow_version_id' => $round->workflow_version_id,
+                    'step_id' => $round->current_step_id, 'submitted_by_user_id' => $round->submitted_by_user_id, 'actor_user_id' => $user->id,
+                    'action' => $decision, 'comment' => 'Invented comment', 'created_at' => now(),
+                ]);
+            }));
+        }
     }
 
     public function test_quantities_can_only_be_lowered(): void
