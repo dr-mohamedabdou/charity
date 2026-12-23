@@ -42,7 +42,8 @@ Approved 2026-12-22, in the fifth migration and before any use:
 Until the sixth migration only the submitter was kept from deciding, so an author could approve their own request if a
 colleague submitted it (issue #4). Now nobody who started, edited or submitted it, in any round, can decide on it. If
 that leaves no approver for a step, give the role to someone else, or withdraw the request and have others write it again.
-Edits made before that migration are not known to it.
+Edits by code from before that migration are not known to it, and what an author decided before it still counts. What to
+do about both is in the [deployment instructions](../assistance.md#requests-from-before-the-sixth-migration).
 
 ## Limits
 

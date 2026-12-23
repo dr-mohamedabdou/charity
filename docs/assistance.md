@@ -52,7 +52,8 @@ also asks that the decision be linked to a completed assessment.
 
 To decide a step, someone needs the step's role (active), `assistance_requests.approve` and access to the subject's
 branch. Nobody can decide on a request that they started, edited or submitted, in any round, or decide two steps of the
-same round. An edit counts for good, whatever was changed. An approver can lower
+same round. An edit counts for good, whatever was changed. Edits and decisions from before this rule was installed
+are [an exception](#requests-from-before-the-sixth-migration). An approver can lower
 quantities, even to zero, but not raise them. Rejecting and returning need a comment. A returned request starts again
 at the first step.
 
@@ -106,31 +107,53 @@ its new branch continues the work.
 
 ## Milestone 5 Deployment Instructions
 
-Run the commands where the owner role's credentials are configured, not on a production web or queue server.
+Run the commands for the database where the owner role's credentials are configured, not on a production web or queue
+server.
 
-**1. Migrate as the owner role.**
+**1. Stop the application on every web and queue server.** The sixth migration and its code must start together:
+edits by old code are not recorded, so those editors could approve, and new code fails without the migration.
+
+```bash
+php artisan down
+```
+
+Wait until running requests have ended, and stop the queue workers.
+
+**2. Install the new code everywhere, and migrate as the owner role.**
 
 ```bash
 php artisan migrate --database=pgsql_owner --force
 ```
 
-This runs the six migrations `2026_12_26_000001` to `2026_12_26_000006`. Existing types of support start with
-`requires_eligibility` on. The fifth refuses to run if there are already assistance requests, so run all six together. Do not roll them back once there is real data: that deletes every request,
-approval and delivery.
+This runs those of the six migrations `2026_12_26_000001` to `2026_12_26_000006` that have not run yet. Existing types
+of support start with `requires_eligibility` on. The fifth refuses to run if there are already assistance requests, so
+on a new installation run all six together. Where the first five are in use, only the sixth runs, and it keeps all data.
 
-**2. Seed the permissions.** Only Organization Administrators receive them.
+Once there is any request, the sixth refuses to be rolled back, because that would delete the record of who edited it.
+A rollback of all six then stops there with nothing changed. Correct mistakes with a new migration instead.
+
+**3. Where the first five were already in use, look at the
+[requests from before](#requests-from-before-the-sixth-migration).**
+
+**4. Seed the permissions.** Only Organization Administrators receive them.
 
 ```bash
 php artisan db:seed --class=PermissionSeeder --force
 ```
 
-**3. Assign the [new permissions](#permissions) to existing roles**, as for
+**5. Assign the [new permissions](#permissions) to existing roles**, as for
 [Milestone 4](social-assessments.md#milestone-4-deployment-instructions). There is still no screen for this.
 
-**4. Publish a workflow for each organization.** Until then nothing can be submitted. Its approvers must be different
+**6. Publish a workflow for each organization.** Until then nothing can be submitted. Its approvers must be different
 people from those who write, edit or submit requests, and the last one different from those who record deliveries.
 
-**5. Verify.**
+**7. Restart the queue workers and PHP, so that no old code is left, and open the application.**
+
+```bash
+php artisan up
+```
+
+**8. Verify.**
 
 - [ ] `php artisan migrate:status --database=pgsql_owner` shows all six as `Ran`.
 - [ ] The query below returns 16 rows, all `t`.
@@ -144,6 +167,51 @@ SELECT relname, relrowsecurity AND relforcerowsecurity AS isolated FROM pg_class
 WHERE relkind = 'r' AND (relname LIKE 'approval\_%' OR relname LIKE 'assistance\_%') AND relname <> 'assistance_types';
 ```
 
+### Requests from before the sixth migration
+
+Who started and who submitted a request was always recorded, so the rule covers them from the start. Two things from
+before are not covered:
+
+- **Edits.** Who only edited a request was not recorded in the database, so they can still decide on it.
+- **Decisions.** What an author already decided in a round under review still counts, and others can finish the round.
+
+Before opening the application again, list the open requests of each organization as the owner role:
+
+```sql
+BEGIN;
+SELECT set_config('app.current_tenant_id', '<organization ID>', true);
+
+SELECT r.id, r.request_number, r.status, r.created_at, EXISTS (
+    SELECT 1 FROM approval_requests a JOIN approval_actions d ON d.approval_request_id = a.id
+    WHERE a.assistance_request_id = r.id AND a.status = 'in_progress' AND (d.actor_user_id = r.created_by_user_id
+        OR EXISTS (SELECT 1 FROM assistance_request_revisions v
+            WHERE v.assistance_request_id = r.id AND v.submitted_by_user_id = d.actor_user_id))
+) AS decided_by_author
+FROM assistance_requests r WHERE r.status IN ('draft', 'in_review', 'returned') ORDER BY r.created_at;
+
+ROLLBACK;
+```
+
+**`decided_by_author` is true:** withdraw the request, or have the next approver return it, before anyone else approves.
+
+**Edits:** the security log, `storage/logs/security-*.log` on each web server, has an `assistance_request.updated` line
+for each edit, with the request as `entity_id` and the editor as `actor_id`. It is kept for 90 days. If it reaches back to
+`created_at` on every server, record each editor as the owner role:
+
+```sql
+BEGIN;
+SELECT set_config('app.current_tenant_id', '<organization ID>', true);
+
+INSERT INTO assistance_request_editors (tenant_id, assistance_request_id, user_id)
+VALUES ('<organization ID>', '<entity_id>', '<actor_id>') ON CONFLICT DO NOTHING;
+
+COMMIT;
+```
+
+If one of these editors already decided in the present round, treat the request as decided by its author. If the log does
+not reach back far enough, withdraw the request and have others write it again. A request that was already approved is not
+reopened.
+
 ## Enforced by PostgreSQL
 
 | Rule | How |
@@ -155,7 +223,7 @@ WHERE relkind = 'r' AND (relname LIKE 'approval\_%' OR relname LIKE 'assistance\
 | Submitted revisions, published workflows, decisions and deliveries never change | Restrictive policies and column privileges |
 | Rejected and withdrawn requests stay so | Restrictive policy |
 | Only the current step can be decided, once | Restrictive policy and unique constraint |
-| Nobody decides on a request they started, edited or submitted, or twice in a round | Restrictive policy, check constraint, composite foreign keys, unique constraint |
+| Nobody decides on a request that they are recorded as having started, edited or submitted, or twice in a round | Restrictive policy, check constraint, composite foreign keys, unique constraint |
 | Items are approved only after an approved round | Restrictive policy |
 | Allocation and delivery need an approved request | Restrictive policies |
 | Delivered ≤ allocated ≤ approved ≤ requested | Totals kept by triggers, with check constraints |
@@ -168,8 +236,8 @@ The four functions that keep totals run as the owner role, because the runtime r
 search path is fixed, they can only be called by their triggers, and row-level security binds them too.
 
 Checked by the application only, while the subject and the request are locked: that everyone who edits a request is
-recorded in `assistance_request_editors`, status transitions, the approver's role
-and branch, the order of steps when moving on, that an approved quantity matches what the approvers left, current
+recorded in `assistance_request_editors` (PostgreSQL does not know who an unrecorded editor is, and lets them decide),
+status transitions, the approver's role and branch, the order of steps when moving on, that an approved quantity matches what the approvers left, current
 eligibility, dates, recipients, and that types and subjects are active.
 
 ## Routes
