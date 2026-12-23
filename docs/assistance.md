@@ -128,7 +128,9 @@ Wait until running requests have ended, and stop the queue workers.
 php artisan migrate --database=pgsql_owner --force
 ```
 
-The application must still answer 503 to everyone. If the new code is in a new directory, close it there too.
+The application must still answer 503 to everyone. Check this with `/me` at an organization's address on every web server,
+not with `/up`: that only shows that the server runs, and stays 200 while the application is closed. If the new code is in
+a new directory, close it there too.
 
 This runs those of the six migrations `2026_12_26_000001` to `2026_12_26_000006` that have not run yet. Existing types
 of support start with `requires_eligibility` on. The fifth refuses to run if there are already assistance requests, so
@@ -141,7 +143,7 @@ who edits, so those editors could approve. If it did run, close the application,
 Once there is any request, the sixth refuses to be rolled back, because that would delete the record of who edited it.
 A rollback of all six then stops there with nothing changed. Correct mistakes with a new migration instead. On a database
 without requests, close the application before rolling back: each migration is rolled back on its own, so a request
-started in between is kept, but stops the rollback halfway.
+started in between is kept, but [stops the rollback halfway](#if-a-rollback-stopped-halfway).
 
 **3. Where the first five were already in use, deal with the
 [requests from before](#requests-from-before-the-sixth-migration)** while the application is still closed to everyone else.
@@ -190,13 +192,18 @@ before are not covered:
 
 Deal with them after migrating and before opening the application, so that nobody finishes such a round meanwhile.
 
-**1. List the requests of each organization**, also of those that are not active, as the owner role:
+**1. Find out how far back the security log goes.** It is `storage/logs/security-*.log` on each web server, also of
+servers and release directories no longer in use. Each day is deleted after 90 days, so keep a copy. Note the first day from
+which it is complete on all of them, such as `2026-10-01 00:00 UTC`. If any part is missing, note a day after the gap; if
+nothing can be relied on, note `infinity`.
+
+**2. List the requests of each organization**, also of those that are not active, as the owner role:
 
 ```sql
 BEGIN;
 SELECT set_config('app.current_tenant_id', '<organization ID>', true);
 
-SELECT r.id, r.request_number, r.status, r.created_at, EXISTS (
+SELECT r.id, r.request_number, r.status, r.created_at, r.created_at < '<first day of the log>'::timestamptz AS edits_unknown, EXISTS (
     SELECT 1 FROM approval_requests a JOIN approval_actions d ON d.approval_request_id = a.id
     WHERE a.assistance_request_id = r.id AND a.status IN ('in_progress', 'approved') AND (d.actor_user_id = r.created_by_user_id
         OR EXISTS (SELECT 1 FROM assistance_request_revisions v
@@ -204,14 +211,17 @@ SELECT r.id, r.request_number, r.status, r.created_at, EXISTS (
         OR EXISTS (SELECT 1 FROM assistance_request_editors e
             WHERE e.assistance_request_id = r.id AND e.user_id = d.actor_user_id))
 ) AS decided_by_author
-FROM assistance_requests r WHERE r.status IN ('draft', 'in_review', 'returned', 'approved') ORDER BY r.created_at;
+FROM assistance_requests r WHERE r.status NOT IN ('rejected', 'withdrawn') ORDER BY r.created_at;
 
 ROLLBACK;
 ```
 
-**2. Record the editors.** The security log, `storage/logs/security-*.log` on each web server, has an
-`assistance_request.updated` line for each edit, with the organization as `tenant_id`, the request as `entity_id` and the
-editor as `actor_id`. It is kept for 90 days. For each such line about a request in the list, as the owner role:
+`edits_unknown` means that the log cannot show everyone who edited the request. For those, `decided_by_author` proves
+something only if it is true.
+
+**3. Record the editors.** The log has an `assistance_request.updated` line for each edit, with the organization as
+`tenant_id`, the request as `entity_id` and the editor as `actor_id`. For each such line about a request in the list, also
+where `edits_unknown` is true, as the owner role:
 
 ```sql
 BEGIN;
@@ -223,9 +233,9 @@ VALUES ('<organization ID>', '<entity_id>', '<actor_id>') ON CONFLICT DO NOTHING
 COMMIT;
 ```
 
-**3. List the requests again.** `decided_by_author` now also covers these editors.
+**4. List the requests again**, and keep this list. `decided_by_author` now also covers these editors.
 
-**4. Let a few trusted people in** while the application stays closed to everyone else. Choose a long random secret, such as
+**5. Let a few trusted people in** while the application stays closed to everyone else. Choose a long random secret, such as
 the output of `openssl rand -hex 32`, and on every web server:
 
 ```bash
@@ -235,21 +245,65 @@ php artisan down --secret='<secret>'
 Whoever opens `/<secret>` at their organization's address can then use the application as usual, in that browser and with
 their own account and permissions. Treat the secret like a password. Opening the application ends it.
 
-**5. Deal with each request:**
+**6. Deal with each request.** One row applies to each:
 
-| Request | What to do |
-|---|---|
-| Not approved yet, and `decided_by_author` is true | Withdraw it, or have the approver of the present step return it |
-| Not approved yet, and the log does not reach back to `created_at` on every server | Withdraw it; others write it again |
-| `approved`, and `decided_by_author` is true | The organization decides. To stop what has not been delivered, close the request |
-| Any other | Nothing |
+| Status | `edits_unknown` | `decided_by_author` | What to do |
+|---|---|---|---|
+| `draft`, `in_review`, `returned` | true | either | Withdraw it; others write it again. Do not return it: an editor nobody knows of could still approve |
+| `draft`, `in_review`, `returned` | false | true | Withdraw it, or have the approver of the present step return it |
+| `approved` | one or both true | | The organization decides. To stop what has not been delivered, close the request |
+| `completed`, `closed` | one or both true | | The organization decides about what was delivered. Reversing a delivery opens the request again, so close it at once afterwards |
+| Any | false | false | Nothing |
+
+An approval counts as unproven where `edits_unknown` is true, even if `decided_by_author` is false. Tell the organization
+which of its `approved`, `completed` and `closed` requests are concerned: the application does not mark them, and does not
+stop a delivery. Whatever is still needed is written as a new request.
 
 Withdrawing needs `assistance_requests.submit`, and closing `assistance_allocations.manage`. A request that was returned
 starts again at the first step, where the rule now applies in full.
 
-Nobody can sign in to an organization that is not active, so its requests cannot move either. When it is to be used
-again, close the application first, with a new secret, then activate the organization, go through these steps for it, and
-only then open the application.
+Nobody can sign in to an organization that is not active, so its requests cannot move either. Still record its editors now,
+because the log will be gone later. When it is to be used again, close the application first, with a new secret, then
+activate the organization, deal with the requests in the list that you kept, and only then open the application.
+
+### If a rollback stopped halfway
+
+This happens only if the application was in use while a database without requests was rolled back. The rollback ends with
+"The application is still in use", or with "There are already assistance requests" if someone started one meanwhile. That
+request is kept. Close the application, and run `php artisan migrate --database=pgsql_owner --force`. If that succeeds,
+everything is installed again.
+
+If it says "There are already assistance requests. This migration must run before Milestone 5 is used", these requests have
+to go first. For each organization, as the owner role, look at them and note what is needed to write them again. This can be
+sensitive, so keep it only until then:
+
+```sql
+BEGIN;
+SELECT set_config('app.current_tenant_id', '<organization ID>', true);
+
+SELECT r.id, r.status, r.family_id, r.beneficiary_id, r.assistance_type_name, r.priority, r.created_by_user_id, r.created_at,
+    v.reason, v.notes, (SELECT json_agg(i) FROM assistance_request_items i WHERE i.revision_id = v.id) AS items
+FROM assistance_requests r LEFT JOIN assistance_request_revisions v ON v.assistance_request_id = r.id ORDER BY r.created_at;
+
+ROLLBACK;
+```
+
+Go on only if all of them are drafts. Anything else is in use and must not be deleted: leave the application closed and have
+a developer look at it. Then delete the drafts:
+
+```sql
+BEGIN;
+SELECT set_config('app.current_tenant_id', '<organization ID>', true);
+
+DELETE FROM assistance_request_items i USING assistance_request_revisions v, assistance_requests r
+WHERE v.id = i.revision_id AND r.id = v.assistance_request_id AND r.status = 'draft';
+DELETE FROM assistance_request_revisions v USING assistance_requests r WHERE r.id = v.assistance_request_id AND r.status = 'draft';
+DELETE FROM assistance_requests WHERE status = 'draft';
+
+COMMIT;
+```
+
+Now run `migrate` again to have everything installed, or continue the rollback.
 
 ## Enforced by PostgreSQL
 
