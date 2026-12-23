@@ -1,12 +1,13 @@
 <?php
 
+use App\Domain\Assistance\Database\KeepsAssistanceRequests;
 use App\Domain\Tenancy\Database\SecuresTenantTables;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 
 return new class extends Migration
 {
-    use SecuresTenantTables;
+    use KeepsAssistanceRequests, SecuresTenantTables;
 
     public function up(): void
     {
@@ -272,30 +273,16 @@ return new class extends Migration
 
     public function down(): void
     {
-        $this->ensureUnused();
-
-        foreach ([
+        $tables = [
             'assistance_approved_items', 'approval_action_items', 'approval_actions', 'approval_requests',
             'assistance_request_items', 'assistance_request_revisions', 'assistance_requests',
-        ] as $table) {
+        ];
+
+        // Later migrations look first, but each is rolled back on its own, and a request may be started in between.
+        $this->ensureNoRequests($tables, 'them');
+
+        foreach ($tables as $table) {
             DB::statement("DROP TABLE {$table}");
         }
-    }
-
-    /** Later migrations look first, but each is rolled back on its own, and a request may be started in between. */
-    private function ensureUnused(): void
-    {
-        DB::statement('LOCK TABLE assistance_requests IN SHARE MODE');
-
-        // Row-level security also binds the owner, so tenants are looked at one at a time.
-        foreach (DB::table('tenants')->pluck('id') as $tenantId) {
-            DB::select("select set_config('app.current_tenant_id', ?, true)", [$tenantId]);
-
-            if (DB::table('assistance_requests')->exists()) {
-                throw new RuntimeException('There are already assistance requests. Rolling this back would delete them.');
-            }
-        }
-
-        DB::select("select set_config('app.current_tenant_id', '', true)");
     }
 };

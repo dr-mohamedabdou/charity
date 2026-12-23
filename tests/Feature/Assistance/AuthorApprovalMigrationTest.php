@@ -5,9 +5,11 @@ namespace Tests\Feature\Assistance;
 use App\Domain\Assistance\Services\AssistanceRequestService;
 use App\Domain\Identity\Models\User;
 use App\Domain\SocialAssessment\Services\AssistanceTypeService;
+use Closure;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
+use PgSql\Connection;
+use PgSql\Result;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Symfony\Component\Process\Process;
@@ -21,11 +23,15 @@ class AuthorApprovalMigrationTest extends AssistanceTestCase
 
     private const CREATES_REQUESTS = '2026_12_26_000003_create_assistance_request_tables';
 
+    private const CREATES_DELIVERIES = '2026_12_26_000004_create_assistance_distribution_tables';
+
+    private const STRENGTHENS_DELIVERY = '2026_12_26_000005_strengthen_assistance_delivery';
+
     private const KEEPS_AUTHORS = '2026_12_26_000006_keep_authors_from_approving';
 
     public static function migrationsThatDeleteRecords(): array
     {
-        return [[self::CREATES_REQUESTS], [self::KEEPS_AUTHORS]];
+        return [[self::CREATES_REQUESTS], [self::CREATES_DELIVERIES], [self::STRENGTHENS_DELIVERY], [self::KEEPS_AUTHORS]];
     }
 
     #[DataProvider('migrationsThatDeleteRecords')]
@@ -63,28 +69,103 @@ class AuthorApprovalMigrationTest extends AssistanceTestCase
     public function test_nor_when_one_is_being_started(string $migration): void
     {
         $session = $this->connect();
-        pg_query_params($session, 'insert into assistance_requests (id, tenant_id, family_id, assistance_type_id, assistance_type_name, created_by_user_id)
-            values ($1, $2, $3, $4, $5, $6)', [(string) Str::uuid(), $this->tenantA->id, $this->family->id, $this->food->id, 'Food', $this->officer->id]);
+        $this->assertNotFalse($this->startRequest($session));
+        $rollback = $this->rollBackMeanwhile($migration, $session, fn () => $this->waitUntilBlocked(1, 'pgsql_owner'));
 
-        $options = array_map(fn ($name, $value) => "{$name}={$value}", array_keys($this->only($migration)), $this->only($migration));
-        $rollback = new Process([PHP_BINARY, 'artisan', 'migrate:rollback', ...$options, '--force'], base_path(),
-            ['APP_ENV' => 'testing', 'DB_DATABASE' => DB::getDatabaseName(), 'DB_URL' => ''], timeout: 20);
-        $rollback->start();
+        $this->assertStringContainsString('There are already assistance requests.', $rollback);
+        $this->assertOneRequestIsKept();
+    }
+
+    public static function rollbacksAndWhatTheApplicationReadFirst(): array
+    {
+        return array_merge(...array_map(
+            fn (array $migration) => [[$migration[0], 'assistance_requests'], [$migration[0], 'users']], self::migrationsThatDeleteRecords(),
+        ));
+    }
+
+    /** Dropping a table also locks those it refers to, which the application may have read already. */
+    #[DataProvider('rollbacksAndWhatTheApplicationReadFirst')]
+    public function test_a_rollback_and_a_request_never_wait_for_each_other(string $migration, string $readFirst): void
+    {
+        try {
+            // As in a rollback of the whole milestone, whatever came later has gone already.
+            $this->rollBackLaterThan($migration);
+            $session = $this->connect();
+            pg_query($session, "select count(*) from {$readFirst}");
+            $rollback = $this->rollBackMeanwhile($migration, $session, function () use ($session) {
+                $this->waitUntilRollbackLocks();
+                $this->assertNotFalse(@pg_query($session, 'select count(*) from assistance_requests'), pg_last_error($session));
+                $this->assertNotFalse(@$this->startRequest($session), pg_last_error($session));
+            });
+
+            $this->assertStringContainsString('There are already assistance requests.', $rollback);
+            $this->assertSame(1, $this->withDatabaseTenant($this->tenantA, fn () => DB::table('assistance_requests')->count()));
+        } finally {
+            Artisan::call('migrate:fresh', ['--database' => 'pgsql_owner', '--force' => true]);
+        }
+    }
+
+    public function test_it_gives_up_while_the_application_stays_in_use(): void
+    {
+        $session = $this->connect();
+        pg_query($session, 'select count(*) from users');
 
         try {
-            $this->waitUntilBlocked(1, 'pgsql_owner');
-            pg_query($session, 'commit');
-        } catch (Throwable $e) {
-            $rollback->stop();
-
-            throw $e;
+            $this->assertStringContainsString('The application is still in use.', $this->outcome($this->startRollback(self::KEEPS_AUTHORS)));
+            $this->assertTrue($this->isInstalled());
         } finally {
             pg_close($session);
         }
+    }
 
-        $this->assertStringContainsString('There are already assistance requests.', $this->outcome($rollback));
-        $this->assertTrue($this->isInstalled());
-        $this->assertSame(1, $this->withDatabaseTenant($this->tenantA, fn () => DB::table('assistance_requests')->count()));
+    /** What docs/assistance.md says about a rollback that stopped halfway. */
+    public function test_a_rollback_that_only_undid_the_sixth_is_repaired_by_migrating(): void
+    {
+        $this->rollBackLaterThan(self::STRENGTHENS_DELIVERY);
+
+        try {
+            $this->draft();
+            $this->assertMigrationFails('migrate:rollback', 'There are already assistance requests.');
+        } finally {
+            Artisan::call('migrate', ['--database' => 'pgsql_owner', '--force' => true]);
+        }
+
+        $this->assertOneRequestIsKept();
+    }
+
+    /** With its own SQL. */
+    public function test_an_interrupted_rollback_can_be_undone(): void
+    {
+        try {
+            $this->rollBackLaterThan(self::CREATES_REQUESTS);
+            $request = $this->draft(['items' => []])->id;
+            $this->asOwner(fn ($owner) => $owner->table('assistance_request_items')->insert([
+                'tenant_id' => $this->tenantA->id, 'revision_id' => $owner->table('assistance_request_revisions')->value('id'),
+                'line_number' => 1, 'kind' => 'in_kind', 'description' => 'Food box', 'quantity' => 10, 'unit' => 'box',
+            ]));
+
+            $this->assertMigrationFails('migrate:rollback', 'Rolling this back would delete them.');
+            $this->assertMigrationFails('migrate', 'This migration must run before Milestone 5 is used.');
+
+            $listed = $this->documentedSql('If a rollback stopped halfway', 0, $this->tenantA);
+            $this->assertSame([[$request, 'draft', 'Invented reason']], array_map(fn ($row) => [$row->id, $row->status, $row->reason], $listed));
+            $this->assertSame(['Food box'], array_column(json_decode($listed[0]->items), 'description'));
+            $this->assertSame([], $this->documentedSql('If a rollback stopped halfway', 0, $this->tenantB));
+
+            // Never what somebody already submitted.
+            $this->asOwner(fn ($owner) => $owner->table('assistance_requests')->update(['status' => 'in_review', 'request_number' => 1]));
+            $this->documentedSql('If a rollback stopped halfway', 1, $this->tenantA);
+            $this->assertSame([$request], array_column($this->documentedSql('If a rollback stopped halfway', 0, $this->tenantA), 'id'));
+            $this->asOwner(fn ($owner) => $owner->table('assistance_requests')->update(['status' => 'draft', 'request_number' => null]));
+
+            $this->documentedSql('If a rollback stopped halfway', 1, $this->tenantA);
+            Artisan::call('migrate', ['--database' => 'pgsql_owner', '--force' => true]);
+            $this->assertTrue($this->isInstalled());
+        } catch (Throwable $e) {
+            Artisan::call('migrate:fresh', ['--database' => 'pgsql_owner', '--force' => true]);
+
+            throw $e;
+        }
     }
 
     public function test_requests_from_before_it_are_kept_and_protected(): void
@@ -129,6 +210,84 @@ class AuthorApprovalMigrationTest extends AssistanceTestCase
         // For the tests that follow.
         Artisan::call('migrate:fresh', ['--database' => 'pgsql_owner', '--force' => true]);
         $this->fail('The migration was rolled back.');
+    }
+
+    private function assertMigrationFails(string $command, string $message): void
+    {
+        try {
+            Artisan::call($command, ['--database' => 'pgsql_owner', '--force' => true]);
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString($message, $e->getMessage());
+
+            return;
+        }
+
+        $this->fail("{$command} did not fail.");
+    }
+
+    private function rollBackLaterThan(string $migration): void
+    {
+        $steps = $this->owner()->table('migrations')->where('migration', '>', $migration)->count();
+        if ($steps > 0) { // 0 would mean the whole last batch.
+            Artisan::call('migrate:rollback', ['--database' => 'pgsql_owner', '--step' => $steps, '--force' => true]);
+        }
+    }
+
+    private function assertOneRequestIsKept(): void
+    {
+        $this->assertTrue($this->isInstalled());
+        $this->assertSame(1, $this->withDatabaseTenant($this->tenantA, fn () => DB::table('assistance_requests')->count()));
+    }
+
+    /** As the application does it; the ID, or false if PostgreSQL refuses. */
+    private function startRequest(Connection $session): Result|false
+    {
+        return pg_query_params($session, 'insert into assistance_requests (tenant_id, family_id, assistance_type_id, assistance_type_name, created_by_user_id)
+            values ($1, $2, $3, $4, $5) returning id', [$this->tenantA->id, $this->family->id, $this->food->id, 'Food', $this->officer->id]);
+    }
+
+    private function startRollback(string $migration): Process
+    {
+        $options = array_map(fn ($name, $value) => "{$name}={$value}", array_keys($this->only($migration)), $this->only($migration));
+        $rollback = new Process([PHP_BINARY, 'artisan', 'migrate:rollback', ...$options, '--force'], base_path(),
+            ['APP_ENV' => 'testing', 'DB_DATABASE' => DB::getDatabaseName(), 'DB_URL' => ''], timeout: 30);
+        $rollback->start();
+
+        return $rollback;
+    }
+
+    /** Commits the session after the given steps, and returns what the rollback said. */
+    private function rollBackMeanwhile(string $migration, Connection $session, Closure $steps): string
+    {
+        $rollback = $this->startRollback($migration);
+
+        try {
+            $steps();
+            pg_query($session, 'commit');
+        } catch (Throwable $e) {
+            $rollback->stop();
+
+            throw $e;
+        } finally {
+            pg_close($session);
+        }
+
+        return $this->outcome($rollback);
+    }
+
+    /** Until it waits for a lock, or is about to try again. */
+    private function waitUntilRollbackLocks(): void
+    {
+        for ($i = 0; $i < 250; $i++) {
+            if ($this->owner()->table('pg_stat_activity')->whereRaw('datname = current_database() and usename = current_user and pid <> pg_backend_pid()')
+                ->whereRaw("(wait_event_type = 'Lock' or query ~* '^rollback to savepoint')")->exists()) {
+                return;
+            }
+
+            usleep(20_000);
+        }
+
+        $this->fail('The rollback never locked the requests.');
     }
 
     /** @return array<string, string> */

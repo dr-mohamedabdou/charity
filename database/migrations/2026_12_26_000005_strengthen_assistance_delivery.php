@@ -1,5 +1,6 @@
 <?php
 
+use App\Domain\Assistance\Database\KeepsAssistanceRequests;
 use App\Domain\Tenancy\Database\SecuresTenantTables;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
@@ -7,7 +8,7 @@ use Illuminate\Support\Facades\DB;
 /** Changes from the review of Milestone 5, made before it was in use. */
 return new class extends Migration
 {
-    use SecuresTenantTables;
+    use KeepsAssistanceRequests, SecuresTenantTables;
 
     public function up(): void
     {
@@ -147,7 +148,10 @@ return new class extends Migration
 
     public function down(): void
     {
-        $this->ensureUnused();
+        $this->ensureNoRequests([
+            'tenants', 'assistance_allocations', 'assistance_allocation_releases', 'assistance_distributions',
+            'assistance_distribution_items', 'assistance_request_closures', 'assistance_request_items',
+        ], 'the record of closed requests and released support');
         $role = $this->runtimeRole();
 
         DB::unprepared(<<<SQL

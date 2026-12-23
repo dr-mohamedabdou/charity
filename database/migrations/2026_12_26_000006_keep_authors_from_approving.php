@@ -1,5 +1,6 @@
 <?php
 
+use App\Domain\Assistance\Database\KeepsAssistanceRequests;
 use App\Domain\Tenancy\Database\SecuresTenantTables;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
@@ -7,7 +8,7 @@ use Illuminate\Support\Facades\DB;
 /** Whoever wrote, edited or submitted a request cannot decide on it. */
 return new class extends Migration
 {
-    use SecuresTenantTables;
+    use KeepsAssistanceRequests, SecuresTenantTables;
 
     public function up(): void
     {
@@ -44,29 +45,12 @@ return new class extends Migration
 
     public function down(): void
     {
-        $this->ensureUnused();
+        // Who edited a request is recorded nowhere else in the database; without it, editors could approve.
+        $this->ensureNoRequests(['approval_actions', 'assistance_request_editors'], 'the record of who edited them');
 
         DB::unprepared(<<<'SQL'
             DROP POLICY approval_actions_not_by_author ON approval_actions;
             DROP TABLE assistance_request_editors;
             SQL);
-    }
-
-    /** Who edited a request is recorded nowhere else in the database; without it, editors could approve. */
-    private function ensureUnused(): void
-    {
-        // Until this migration is rolled back, so that none is started after looking.
-        DB::statement('LOCK TABLE assistance_requests IN SHARE MODE');
-
-        // Row-level security also binds the owner, so tenants are looked at one at a time.
-        foreach (DB::table('tenants')->pluck('id') as $tenantId) {
-            DB::select("select set_config('app.current_tenant_id', ?, true)", [$tenantId]);
-
-            if (DB::table('assistance_requests')->exists()) {
-                throw new RuntimeException('There are already assistance requests. Rolling this back would delete the record of who edited them.');
-            }
-        }
-
-        DB::select("select set_config('app.current_tenant_id', '', true)");
     }
 };
