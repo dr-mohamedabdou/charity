@@ -91,6 +91,31 @@ class ApprovalTest extends AssistanceTestCase
         $this->assertSame([$request->id], $this->pending($this->director));
     }
 
+    public function test_every_edit_by_everyone_counts(): void
+    {
+        $request = $this->draft();
+        $edits = [
+            'notes' => ['notes' => 'Invented'],
+            'reason' => ['reason' => 'Another invented reason'],
+            'priority' => ['priority' => 'urgent'],
+            'items' => ['items' => [['kind' => 'money', 'quantity' => 900]]],
+        ];
+        $editors = [];
+
+        // Each by someone else, before the request was ever submitted.
+        foreach ($edits as $name => $edit) {
+            $editors[$name] = $this->createUser($this->tenantA, "{$name}@a.test", ['assistance_requests.view', 'assistance_requests.create'], ['A1']);
+            $this->shareRole($editors[$name], $this->checker);
+            $this->act(AssistanceRequestService::class, 'update', $editors[$name], $request, $edit);
+        }
+
+        $this->submit($request);
+        foreach ($editors as $editor) {
+            $this->assertCannotDecide($editor, $request);
+        }
+        $this->decideStep($this->checker, $request);
+    }
+
     /** Neither through the application nor with plain queries. */
     private function assertCannotDecide(User $user, AssistanceRequest $request): void
     {
