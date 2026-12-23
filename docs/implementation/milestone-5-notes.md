@@ -45,6 +45,9 @@ that leaves no approver for a step, give the role to someone else, or withdraw t
 Edits by code from before that migration are not known to it, and what an author decided before it still counts. What to
 do about both is in the [deployment instructions](../assistance.md#requests-from-before-the-sixth-migration).
 
+PostgreSQL does not yet check that an approved request was decided at all. This is
+[required before go-live](pre-go-live-requirements.md).
+
 ## Limits
 
 - Someone else cannot stand in for an approver; give them the role instead.

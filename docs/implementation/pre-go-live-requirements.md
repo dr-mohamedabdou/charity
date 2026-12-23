@@ -13,8 +13,11 @@ round and its request can be marked approved without a decision, and then have i
 **Reach:** no path of the application does this: `ApprovalService` always records the decision first. It would take a
 defect in new code or an SQL injection. Tenant isolation is not affected.
 
-**Where:** `database/migrations/2026_12_26_000003_create_assistance_request_tables.php`: the `UPDATE` privilege on
-`approval_requests`, and the policies `approval_requests_protect_history` and `assistance_approved_items_need_approval`.
+**Where:** `database/migrations/2026_12_26_000003_create_assistance_request_tables.php`:
+
+- `approval_requests`: the `UPDATE` privilege and the policy `approval_requests_protect_history`.
+- `assistance_requests`: the `UPDATE` privilege on `status` and the policy `assistance_requests_protect_history`.
+- `assistance_approved_items`: the policy `assistance_approved_items_need_approval`.
 
 **Done when** the following hold for the runtime role with direct SQL, with a test for each and existing data kept:
 
