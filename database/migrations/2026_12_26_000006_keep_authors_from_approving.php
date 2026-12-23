@@ -55,7 +55,7 @@ return new class extends Migration
     /** Who edited a request is recorded nowhere else in the database; without it, editors could approve. */
     private function ensureUnused(): void
     {
-        // Until the rollback ends, so that none is started after looking.
+        // Until this migration is rolled back, so that none is started after looking.
         DB::statement('LOCK TABLE assistance_requests IN SHARE MODE');
 
         // Row-level security also binds the owner, so tenants are looked at one at a time.
