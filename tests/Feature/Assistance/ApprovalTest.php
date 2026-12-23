@@ -116,6 +116,27 @@ class ApprovalTest extends AssistanceTestCase
         $this->decideStep($this->checker, $request);
     }
 
+    public function test_nor_do_they_give_the_final_approval(): void
+    {
+        [$author, $editor, $submitter] = array_map(function (string $name) {
+            $user = $this->createUser($this->tenantA, "{$name}@a.test", ['assistance_requests.view', 'assistance_requests.create', 'assistance_requests.submit'], ['A1']);
+            $this->shareRole($user, $this->director);
+
+            return $user;
+        }, ['author', 'editor', 'submitter']);
+
+        $request = $this->draft(actor: $author);
+        $this->act(AssistanceRequestService::class, 'update', $editor, $request, ['notes' => 'Invented']);
+        $this->submit($request, $submitter);
+        $this->decideStep($this->checker, $request);
+
+        foreach ([$author, $editor, $submitter] as $user) {
+            $this->assertCannotDecide($user, $request);
+        }
+        $this->decideStep($this->director, $request);
+        $this->assertSame('approved', $this->statusOf($request));
+    }
+
     /** Neither through the application nor with plain queries, whatever the decision. */
     private function assertCannotDecide(User $user, AssistanceRequest $request): void
     {
