@@ -6,6 +6,7 @@ use App\Domain\Assistance\Services\AssistanceRequestService;
 use App\Domain\Identity\Models\User;
 use App\Domain\SocialAssessment\Services\AssistanceTypeService;
 use Closure;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use PgSql\Connection;
@@ -65,15 +66,93 @@ class AuthorApprovalMigrationTest extends AssistanceTestCase
         $this->assertRollbackRefused($migration);
     }
 
-    #[DataProvider('migrationsThatDeleteRecords')]
-    public function test_nor_when_one_is_being_started(string $migration): void
+    /** The levels of the rollback and of the application. */
+    public static function rollbacksAtLevelsThatSeeTheLatestRows(): array
     {
-        $session = $this->connect();
+        $cases = [[self::KEEPS_AUTHORS, 'read uncommitted', 'read committed']];
+        foreach (self::migrationsThatDeleteRecords() as [$migration]) {
+            foreach (['read committed', 'repeatable read', 'serializable'] as $level) {
+                $cases[] = [$migration, 'read committed', $level];
+            }
+        }
+
+        return $cases;
+    }
+
+    #[DataProvider('rollbacksAtLevelsThatSeeTheLatestRows')]
+    public function test_nor_when_one_is_being_started(string $migration, string $level, string $applicationLevel): void
+    {
+        $session = $this->connectAt($applicationLevel);
         $this->assertNotFalse($this->startRequest($session));
-        $rollback = $this->rollBackMeanwhile($migration, $session, fn () => $this->waitUntilBlocked(1, 'pgsql_owner'));
+        $rollback = $this->rollBackMeanwhile($migration, $session, fn () => $this->waitUntilBlocked(1, 'pgsql_owner'), $level);
 
         $this->assertStringContainsString('There are already assistance requests.', $rollback);
         $this->assertOneRequestIsKept();
+    }
+
+    public static function rollbacksAtLevelsThatDoNot(): array
+    {
+        return array_merge(...array_map(
+            fn (array $migration) => [[$migration[0], 'repeatable read'], [$migration[0], 'serializable']], self::migrationsThatDeleteRecords(),
+        ));
+    }
+
+    /** They would not show the request, even after waiting for it. */
+    #[DataProvider('rollbacksAtLevelsThatDoNot')]
+    public function test_it_is_refused_at_levels_that_hide_what_was_just_started(string $migration, string $level): void
+    {
+        $session = $this->connect();
+        $this->assertNotFalse($this->startRequest($session));
+        $rollback = $this->startRollback($migration, $level);
+
+        try {
+            for ($i = 0; $i < 500 && $rollback->isRunning() && ! $this->rollbackLocks(); $i++) {
+                usleep(20_000);
+            }
+            pg_query($session, 'commit');
+            $this->assertStringContainsString("This cannot be rolled back at the isolation level \"{$level}\".", $this->outcome($rollback));
+            $this->assertOneRequestIsKept();
+        } catch (Throwable $e) {
+            $rollback->stop();
+            Artisan::call('migrate:fresh', ['--database' => 'pgsql_owner', '--force' => true]);
+
+            throw $e;
+        } finally {
+            pg_close($session);
+        }
+    }
+
+    public static function whatTheApplicationSeesAfterwards(): array
+    {
+        return array_merge(...array_map(
+            fn (string $level) => [[self::KEEPS_AUTHORS, $level, null], [self::CREATES_REQUESTS, $level, '42P01']], // undefined_table
+            ['read committed', 'repeatable read', 'serializable'],
+        ));
+    }
+
+    /** The other way round: the rollback has looked already. The request is then saved, or whoever starts it gets an error. */
+    #[DataProvider('whatTheApplicationSeesAfterwards')]
+    public function test_a_request_waits_for_a_rollback_that_came_first(string $migration, string $level, ?string $error): void
+    {
+        try {
+            $this->rollBackLaterThan($migration);
+            $session = $this->connectAt($level);
+            DB::usingConnection('pgsql_owner', fn () => DB::transaction(function () use ($migration, $session) {
+                (require database_path("migrations/{$migration}.php"))->down();
+                $this->assertSame('0', DB::scalar('SHOW lock_timeout'));
+                $this->sendRequest($session);
+                $this->waitUntilBlocked(1, 'pgsql');
+            }));
+
+            $this->assertSame($error, pg_result_error_field(pg_get_result($session), PGSQL_DIAG_SQLSTATE) ?: null);
+            pg_query($session, 'commit');
+            if ($error === null) {
+                $this->assertSame(1, $this->withDatabaseTenant($this->tenantA, fn () => DB::table('assistance_requests')->count()));
+            }
+        } finally {
+            isset($session) && pg_close($session);
+            Artisan::call('migrate:fresh', ['--database' => 'pgsql_owner', '--force' => true]);
+        }
     }
 
     public static function rollbacksAndWhatTheApplicationReadFirst(): array
@@ -92,6 +171,8 @@ class AuthorApprovalMigrationTest extends AssistanceTestCase
             $this->rollBackLaterThan($migration);
             $session = $this->connect();
             pg_query($session, "select count(*) from {$readFirst}");
+            // Less than one attempt of the rollback may take, so it must not wait for the other tables while it holds the requests.
+            pg_query($session, "set local statement_timeout = '500ms'");
             $rollback = $this->rollBackMeanwhile($migration, $session, function () use ($session) {
                 $this->waitUntilRollbackLocks();
                 $this->assertNotFalse(@pg_query($session, 'select count(*) from assistance_requests'), pg_last_error($session));
@@ -105,15 +186,65 @@ class AuthorApprovalMigrationTest extends AssistanceTestCase
         }
     }
 
+    /** Although it could lock the requests, it never got the rest. */
     public function test_it_gives_up_while_the_application_stays_in_use(): void
     {
         $session = $this->connect();
         pg_query($session, 'select count(*) from users');
 
         try {
-            $this->assertStringContainsString('The application is still in use.', $this->outcome($this->startRollback(self::KEEPS_AUTHORS)));
-            $this->assertTrue($this->isInstalled());
+            $this->assertRollbackFails(self::KEEPS_AUTHORS, RuntimeException::class, 'The application is still in use.');
+            $this->assertNotFalse($this->startRequest($session));
+            pg_query($session, 'commit');
+            $this->assertOneRequestIsKept();
         } finally {
+            pg_close($session);
+        }
+    }
+
+    /** Whoever opens a request while a rollback waits for the lock has to wait behind it. */
+    #[DataProvider('migrationsThatDeleteRecords')]
+    public function test_it_neither_waits_nor_keeps_others_waiting_without_a_limit(string $migration): void
+    {
+        [$busy, $other] = [$this->connect(), $this->connect()];
+        pg_query($busy, 'select count(*) from assistance_requests');
+        pg_query($other, "commit; set statement_timeout = '4s'"); // Fails instead of waiting for ever.
+        $started = microtime(true);
+        $rollback = $this->startRollback($migration);
+
+        try {
+            $this->waitUntilBlocked(1, 'pgsql_owner');
+            for ($longest = 0; $rollback->isRunning(); usleep(20_000)) {
+                $before = microtime(true);
+                $this->assertNotFalse(@pg_query($other, 'select count(*) from assistance_requests'), pg_last_error($other));
+                $longest = max($longest, microtime(true) - $before);
+            }
+
+            $this->assertStringContainsString('The application is still in use.', $this->outcome($rollback));
+            $this->assertLessThan(3, $longest);
+            $this->assertLessThan(15, microtime(true) - $started);
+            $this->assertNotFalse($this->startRequest($busy));
+            pg_query($busy, 'commit');
+            $this->assertOneRequestIsKept();
+        } finally {
+            $rollback->stop();
+            pg_close($busy);
+            pg_close($other);
+        }
+    }
+
+    public function test_it_does_not_try_again_after_other_errors(): void
+    {
+        $session = $this->connect();
+        pg_query($session, 'select count(*) from assistance_requests');
+        $this->owner()->statement("set statement_timeout = '300ms'");
+        $started = microtime(true);
+
+        try {
+            $this->assertRollbackFails(self::KEEPS_AUTHORS, QueryException::class, 'SQLSTATE[57014]'); // query_canceled
+            $this->assertLessThan(2, microtime(true) - $started);
+        } finally {
+            $this->owner()->statement('set statement_timeout = 0');
             pg_close($session);
         }
     }
@@ -212,6 +343,23 @@ class AuthorApprovalMigrationTest extends AssistanceTestCase
         $this->fail('The migration was rolled back.');
     }
 
+    /** Within this process, so that the end of its session does not hide a lock or setting that was left. */
+    private function assertRollbackFails(string $migration, string $exception, string $message): void
+    {
+        try {
+            Artisan::call('migrate:rollback', [...$this->only($migration), '--force' => true]);
+            $this->fail('The migration was rolled back.');
+        } catch (RuntimeException|QueryException $e) {
+            $this->assertInstanceOf($exception, $e);
+            $this->assertStringContainsString($message, $e->getMessage());
+        }
+
+        $this->assertSame(0, $this->owner()->transactionLevel());
+        $this->assertSame(0, $this->owner()->scalar("select count(*) from pg_locks where pid = pg_backend_pid() and mode = 'AccessExclusiveLock'"));
+        $this->assertSame('0', $this->owner()->scalar('show lock_timeout'));
+        $this->assertTrue($this->isInstalled());
+    }
+
     private function assertMigrationFails(string $command, string $message): void
     {
         try {
@@ -239,27 +387,49 @@ class AuthorApprovalMigrationTest extends AssistanceTestCase
         $this->assertSame(1, $this->withDatabaseTenant($this->tenantA, fn () => DB::table('assistance_requests')->count()));
     }
 
+    private function connectAt(string $level): Connection
+    {
+        $session = $this->connect();
+        pg_query($session, "rollback; begin isolation level {$level}");
+        pg_query_params($session, "select set_config('app.current_tenant_id', $1, true)", [$this->tenantA->id]);
+
+        return $session;
+    }
+
     /** As the application does it; the ID, or false if PostgreSQL refuses. */
     private function startRequest(Connection $session): Result|false
     {
-        return pg_query_params($session, 'insert into assistance_requests (tenant_id, family_id, assistance_type_id, assistance_type_name, created_by_user_id)
-            values ($1, $2, $3, $4, $5) returning id', [$this->tenantA->id, $this->family->id, $this->food->id, 'Food', $this->officer->id]);
+        return pg_query_params($session, ...$this->insertion());
     }
 
-    private function startRollback(string $migration): Process
+    /** Without waiting for the answer. */
+    private function sendRequest(Connection $session): void
+    {
+        pg_send_query_params($session, ...$this->insertion());
+    }
+
+    /** @return array{string, list<string>} */
+    private function insertion(): array
+    {
+        return ['insert into assistance_requests (tenant_id, family_id, assistance_type_id, assistance_type_name, created_by_user_id)
+            values ($1, $2, $3, $4, $5) returning id', [$this->tenantA->id, $this->family->id, $this->food->id, 'Food', $this->officer->id]];
+    }
+
+    private function startRollback(string $migration, string $level = 'read committed'): Process
     {
         $options = array_map(fn ($name, $value) => "{$name}={$value}", array_keys($this->only($migration)), $this->only($migration));
         $rollback = new Process([PHP_BINARY, 'artisan', 'migrate:rollback', ...$options, '--force'], base_path(),
-            ['APP_ENV' => 'testing', 'DB_DATABASE' => DB::getDatabaseName(), 'DB_URL' => ''], timeout: 30);
+            ['APP_ENV' => 'testing', 'DB_DATABASE' => DB::getDatabaseName(), 'DB_URL' => '',
+                'PGOPTIONS' => '-c default_transaction_isolation='.str_replace(' ', '\\ ', $level)], timeout: 30);
         $rollback->start();
 
         return $rollback;
     }
 
     /** Commits the session after the given steps, and returns what the rollback said. */
-    private function rollBackMeanwhile(string $migration, Connection $session, Closure $steps): string
+    private function rollBackMeanwhile(string $migration, Connection $session, Closure $steps, string $level = 'read committed'): string
     {
-        $rollback = $this->startRollback($migration);
+        $rollback = $this->startRollback($migration, $level);
 
         try {
             $steps();
@@ -279,8 +449,7 @@ class AuthorApprovalMigrationTest extends AssistanceTestCase
     private function waitUntilRollbackLocks(): void
     {
         for ($i = 0; $i < 250; $i++) {
-            if ($this->owner()->table('pg_stat_activity')->whereRaw('datname = current_database() and usename = current_user and pid <> pg_backend_pid()')
-                ->whereRaw("(wait_event_type = 'Lock' or query ~* '^rollback to savepoint')")->exists()) {
+            if ($this->rollbackLocks()) {
                 return;
             }
 
@@ -288,6 +457,12 @@ class AuthorApprovalMigrationTest extends AssistanceTestCase
         }
 
         $this->fail('The rollback never locked the requests.');
+    }
+
+    private function rollbackLocks(): bool
+    {
+        return $this->owner()->table('pg_stat_activity')->whereRaw('datname = current_database() and usename = current_user and pid <> pg_backend_pid()')
+            ->whereRaw("(wait_event_type = 'Lock' or query ~* '^rollback to savepoint')")->exists();
     }
 
     /** @return array<string, string> */

@@ -69,6 +69,25 @@ class EarlierRequestsTest extends AssistanceTestCase
         }
     }
 
+    /** Why the documentation asks to close it after each reversal: the application does not keep it closed. */
+    public function test_every_reversal_opens_them_again(): void
+    {
+        $request = $this->writtenByTheOfficer('twice', [['kind' => 'money', 'quantity' => 1000]]);
+        $this->decidedBefore($request, $this->officer);
+        $this->decideStep($this->director, $request);
+        $allocation = $this->allocate($request, 1000);
+        $deliveries = array_map(fn ($quantity) => $this->deliver($request, [$allocation->id => $quantity], ['delivery_method' => 'cash']), [300, 700]);
+        $this->assertSame('completed', $this->statusOf($request));
+
+        foreach ($deliveries as $delivery) {
+            $this->send($this->admin, 'POST', "/assistance-distributions/{$delivery->id}/reverse", ['reason' => 'Invented'])->assertOk();
+            $this->assertSame('approved', $this->statusOf($request));
+            $this->assertDecidedByAuthor(['twice' => true], ['twice' => $request]);
+            $this->send($this->admin, 'POST', "/assistance-requests/{$request->id}/close", ['reason' => 'Invented'])->assertOk();
+            $this->assertSame('closed', $this->statusOf($request));
+        }
+    }
+
     public function test_the_list_shows_whose_editors_may_be_unknown(): void
     {
         $requests = array_combine(['before', 'after'], array_map($this->writtenByTheOfficer(...), ['before', 'after']));

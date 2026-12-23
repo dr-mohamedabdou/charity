@@ -71,7 +71,8 @@ requests waiting there stay until someone gets the role, or are withdrawn and ma
   relationship, and how receipt was acknowledged. Never enter national IDs here.
 - Releasing an allocation gives back what has not been delivered. Closing a request releases everything that is left.
   Every release and closing is kept as its own record, with its reason.
-- A wrong delivery is **reversed** once, with a reason, and stays visible. The request opens again.
+- A wrong delivery is **reversed** once, with a reason, and stays visible. The request opens again. Where its
+  approval is in doubt, someone has to close it [after every reversal](#after-every-reversal).
 - Allocations and deliveries carry a `client_reference`, a UUID chosen by the client, so that a repeated submission is
   refused instead of saved twice.
 
@@ -113,37 +114,57 @@ server.
 Before real organizations use the application, the [requirements for go-live](implementation/pre-go-live-requirements.md)
 must also be met.
 
-**1. Close the application on every web and queue server.** The sixth migration and its code must start together:
-edits by old code are not recorded, so those editors could approve, and new code fails without the migration.
+The sixth migration and its code must start together: edits by old code are not recorded, so those editors could approve,
+and new code fails without the migration. So the application stays closed from step 1 to step 6. **With several servers,
+finish each step on all of them before starting the next**, and let no server start or return to use meanwhile with old code
+or with an application that is open.
+
+By default, `php artisan down` closes only the directory in which it runs: it writes files to that directory's `storage`. A new
+release directory with its own `storage` is therefore **open** until it is closed itself.
+
+To check that an application is closed, open `/me` at an organization's address on each web server itself, not only through
+the load balancer. It must answer 503. Do not use `/up`: that only shows that the server runs, and stays 200.
+
+**1. Close the running application on every web and queue server**, in the directory that is in use:
 
 ```bash
 php artisan down
 ```
 
-Wait until running requests have ended, and stop the queue workers.
+Check that every web server answers 503. Wait until running requests have ended, and stop the queue workers.
 
-**2. Install the new code everywhere, restart PHP so that no old code is left, and migrate as the owner role.**
+**2. Install the new code, still closed, and then migrate.**
 
-```bash
-php artisan migrate --database=pgsql_owner --force
-```
+1. Install the new code on every server.
+   - *In the same directory:* the application stays closed, as long as the installation keeps the files in `storage/framework`.
+   - *In a new directory:* do not send it any traffic yet. Close it first, by running `php artisan down` **in the new
+     directory** on every server. It must say "Application is now in maintenance mode" or, if it was closed already,
+     "Maintenance mode options updated".
+2. Only now switch every web server to the new directory, if there is one, and restart PHP everywhere so that no old code is
+   left. Do not open the old directory again, and do not start its queue workers.
+3. Check again that every web server answers 503. If one does not, take it out of use and close it before going on.
+4. Once, from the new code, and only when no server runs old code any more, migrate as the owner role:
 
-The application must still answer 503 to everyone. Check this with `/me` at an organization's address on every web server,
-not with `/up`: that only shows that the server runs, and stays 200 while the application is closed. If the new code is in
-a new directory, close it there too.
+   ```bash
+   php artisan migrate --database=pgsql_owner --force
+   ```
+
+   If this fails, leave the application closed. Correct the cause and run it again.
 
 This runs those of the six migrations `2026_12_26_000001` to `2026_12_26_000006` that have not run yet. Existing types
 of support start with `requires_eligibility` on. The fifth refuses to run if there are already assistance requests, so
 on a new installation run all six together. Where the first five are in use, only the sixth runs, and it keeps all data.
 
-**Do not go back to older code after this**, not even without rolling back. It runs without an error, but does not record
-who edits, so those editors could approve. If it did run, close the application, install the new code and treat the
+**Do not go back to older code after this**, such as the previous release directory, not even without rolling back. It
+runs without an error, but does not record who edits, so those editors could approve. If it did run, close the application, install the new code and treat the
 [requests](#requests-from-before-the-sixth-migration) edited meanwhile as those from before.
 
 Once there is any request, the sixth refuses to be rolled back, because that would delete the record of who edited it.
 A rollback of all six then stops there with nothing changed. Correct mistakes with a new migration instead. On a database
 without requests, close the application before rolling back: each migration is rolled back on its own, so a request
-started in between is kept, but [stops the rollback halfway](#if-a-rollback-stopped-halfway).
+started in between is kept, but [stops the rollback halfway](#if-a-rollback-stopped-halfway). A rollback gives up after a few
+seconds if the application is still in use, and refuses to run at an isolation level other than PostgreSQL's default,
+`read committed`.
 
 **3. Where the first five were already in use, deal with the
 [requests from before](#requests-from-before-the-sixth-migration)** while the application is still closed to everyone else.
@@ -157,7 +178,8 @@ php artisan db:seed --class=PermissionSeeder --force
 **5. Assign the [new permissions](#permissions) to existing roles**, as for
 [Milestone 4](social-assessments.md#milestone-4-deployment-instructions). There is still no screen for this.
 
-**6. Open the application** on every web server, and restart the queue workers.
+**6. Open the application**, but only when `php artisan migrate:status --database=pgsql_owner` shows all six as `Ran` and step 3
+is finished. In the directory with the new code, on every web and queue server, and then start the queue workers there:
 
 ```bash
 php artisan up
@@ -236,7 +258,7 @@ COMMIT;
 **4. List the requests again**, and keep this list. `decided_by_author` now also covers these editors.
 
 **5. Let a few trusted people in** while the application stays closed to everyone else. Choose a long random secret, such as
-the output of `openssl rand -hex 32`, and on every web server:
+the output of `openssl rand -hex 32`, and in the directory with the new code on every web server:
 
 ```bash
 php artisan down --secret='<secret>'
@@ -252,12 +274,33 @@ their own account and permissions. Treat the secret like a password. Opening the
 | `draft`, `in_review`, `returned` | true | either | Withdraw it; others write it again. Do not return it: an editor nobody knows of could still approve |
 | `draft`, `in_review`, `returned` | false | true | Withdraw it, or have the approver of the present step return it |
 | `approved` | one or both true | | The organization decides. To stop what has not been delivered, close the request |
-| `completed`, `closed` | one or both true | | The organization decides about what was delivered. Reversing a delivery opens the request again, so close it at once afterwards |
+| `completed`, `closed` | one or both true | | The organization decides about what was delivered. [After every reversal](#after-every-reversal), decide again and close the request again |
 | Any | false | false | Nothing |
 
 An approval counts as unproven where `edits_unknown` is true, even if `decided_by_author` is false. Tell the organization
 which of its `approved`, `completed` and `closed` requests are concerned: the application does not mark them, and does not
 stop a delivery. Whatever is still needed is written as a new request.
+
+#### After every reversal
+
+**The application does not enforce this.** Reversing any delivery of a `completed` or `closed` request opens it again: its
+status becomes `approved`, and everything that is then not delivered, also what closing had cancelled, can be delivered on the same
+doubtful approval. Nothing reminds anyone, so tell everyone who may reverse deliveries, and keep the list from step 4: this
+applies to every request in it with one or both columns true, for as long as deliveries can be reversed.
+
+Do all of this **for each reversal, every time**, even if the same request was already reviewed and closed after an
+earlier one:
+
+1. Before reversing, make sure that someone who may close requests is ready. Whoever may reverse deliveries
+   (`assistance_distributions.reverse`) may not always close requests (`assistance_allocations.manage`).
+2. Reverse one delivery.
+3. Close the request at once, before anyone allocates or delivers. Check that its status is `closed`.
+4. The organization decides again about what was delivered. Whatever is still needed is written as a new request.
+
+If another delivery of the same request has to be reversed, now or later, start again at 1. That the request was closed
+before does not keep it closed.
+
+#### Permissions and inactive organizations
 
 Withdrawing needs `assistance_requests.submit`, and closing `assistance_allocations.manage`. A request that was returned
 starts again at the first step, where the rule now applies in full.
