@@ -153,7 +153,7 @@ Subject, `branch_id`, `assistance_type_id`, `assistance_type_name` as it was, `r
 Part of an approved item set aside: `branch_id`, `quantity`, `delivered_quantity`, `released_quantity`, `planned_on`, `funding_note`, `client_reference`, `allocated_by_user_id`. `assistance_allocation_releases` holds the quantity, reason and person of each release, and is never changed.
 
 ### `assistance_distributions`
-One handover, of money or in kind (`kind`): `branch_id`, `distributed_on`, `delivery_method`, `payment_reference`, recipient (a beneficiary, or a name and relationship), `acknowledgement`, `notes`, `client_reference`, recorder, and reversal details. `assistance_distribution_items` holds the quantity taken from each allocation.
+One handover, of money or in kind (`kind`): `branch_id`, `distributed_on`, `delivery_method`, `payment_reference`, recipient (a beneficiary, or a name and relationship), `acknowledgement`, `notes`, `client_reference`, recorder, and reversal details. For money, triggers also keep `closings_before` and `reversed_on`, so that reports of closed days do not change. `assistance_distribution_items` holds the quantity taken from each allocation.
 
 **Quantity rule:** delivered ≤ allocated ≤ approved ≤ requested, for every item. Triggers keep the totals, which the runtime role cannot write, and check constraints refuse any excess.
 

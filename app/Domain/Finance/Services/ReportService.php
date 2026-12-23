@@ -41,6 +41,9 @@ class ReportService extends FinanceService
     /** Reports that list every transaction or delivery cover at most this many days. */
     private const MAX_DAYS = 366;
 
+    /** Lists are read in pages. Totals and balances always cover all of them. */
+    private const MAX_PER_PAGE = 500;
+
     /** Income or expenses: what was recorded, and what its reversals took back. */
     private const FIGURES = <<<'SQL'
         coalesce(sum(amount) filter (where reverses_transaction_id is null), 0)::numeric(20, 2) as recorded,
@@ -64,14 +67,15 @@ class ReportService extends FinanceService
                 coalesce(sum(change) filter (where transaction_date < ?), 0)::numeric(20, 2) as opening,
                 coalesce(sum(change) filter (where transaction_date >= ? and change > 0), 0)::numeric(20, 2) as "in",
                 coalesce(-sum(change) filter (where transaction_date >= ? and change < 0), 0)::numeric(20, 2) as out,
-                coalesce(sum(change), 0)::numeric(20, 2) as closing
-                SQL, array_fill(0, 3, $period['from']))->first();
+                coalesce(sum(change), 0)::numeric(20, 2) as closing,
+                count(*) filter (where transaction_date >= ?) as lines
+                SQL, array_fill(0, 4, $period['from']))->first();
 
         return [
             ...$this->heading($period),
             'account' => $account->only('id', 'code', 'name', 'type', 'branch_id'),
             'opening_balance' => $figures->opening, 'total_in' => $figures->in, 'total_out' => $figures->out, 'closing_balance' => $figures->closing,
-            'transactions' => $this->lines($actor, $account, $period, $figures->opening),
+            ...$this->paging($period, $figures->lines), 'transactions' => $this->lines($actor, $account, $period, $figures->opening),
         ];
     }
 
@@ -103,6 +107,8 @@ class ReportService extends FinanceService
 
         return [
             ...$this->heading(['as_of' => $data['as_of'], ...$books]),
+            // Whoever sees only some accounts has to know that there may be others.
+            'scope' => $this->access->hasOrganizationWideAccess($actor) && $this->access->hasPermission($actor, FinancialAccount::OVERSEE) ? 'organization' : 'own_accounts',
             'accounts' => FinancialAccount::whereKey($byAccount->keys())->orderBy('code')->get()->map(fn (FinancialAccount $account) => [
                 ...$account->only('id', 'code', 'name', 'type', 'branch_id'), 'balance' => $byAccount[$account->id],
                 // Money that may already have moved, although nobody has posted it.
@@ -160,23 +166,26 @@ class ReportService extends FinanceService
     public function assistancePayments(User $actor, array $input): array
     {
         $period = $this->authorizedPeriod($actor, $input, isDetailed: true);
-        // Before the start, a wrong delivery can still be replaced by another one with a closed date.
-        $period['is_closed'] = $period['is_closed'] && ($period['last_number'] !== null || $period['from'] >= FinancialSetup::first()?->starts_on->toDateString());
+        $start = FinancialSetup::first()?->starts_on->toDateString();
+
+        // Without a setup, deliveries can have closed dates. Later, those from before the start can still be recorded again.
+        if ($period['last_number'] === null && ($start === null || $period['from'] < $start)) {
+            $period = [...$period, 'is_closed' => false, 'closing_id' => null];
+        }
 
         $paid = $this->posted($actor, $period)->whereNotNull('assistance_distribution_id')
             ->groupByRaw('grouping sets ((type, branch_id), (type))')
             ->selectRaw('type, branch_id, grouping(branch_id) as level, '.self::FIGURES)->get();
-        $day = '(reversed_at at time zone ?)::date';
-        $timezone = $this->context->current()->timezone;
         $unpaid = $this->deliveries($actor, $period)->whereDoesntHave('payment', $this->isExpense(...))
-            ->joinSub(DB::table('assistance_distribution_items')->groupBy('distribution_id')->selectRaw('distribution_id, sum(quantity) as amount'), 'i', 'i.distribution_id', 'assistance_distributions.id')
+            ->where(fn (Builder $either) => $either->where('distributed_on', '>=', $period['from'])->orWhereBetween('reversed_on', [$period['from'], $period['to']]))
+            ->join('assistance_distribution_items as i', fn ($join) => $join->on('i.tenant_id', 'assistance_distributions.tenant_id')->on('i.distribution_id', 'assistance_distributions.id'))
             ->toBase()->groupByRaw("grouping sets ((delivery_method = 'voucher', branch_id), (delivery_method = 'voucher'))")
-            ->selectRaw(<<<SQL
+            ->selectRaw(<<<'SQL'
                 delivery_method = 'voucher' as is_voucher, branch_id, grouping(branch_id) as level,
-                coalesce(sum(i.amount) filter (where distributed_on >= ?), 0)::numeric(20, 2) as delivered,
-                coalesce(sum(i.amount) filter (where {$day} between ? and ?), 0)::numeric(20, 2) as reversed,
-                (coalesce(sum(i.amount) filter (where distributed_on >= ?), 0) - coalesce(sum(i.amount) filter (where {$day} between ? and ?), 0))::numeric(20, 2) as total
-                SQL, [$period['from'], $timezone, $period['from'], $period['to'], $period['from'], $timezone, $period['from'], $period['to']])->get();
+                coalesce(sum(i.quantity) filter (where distributed_on >= ?), 0)::numeric(20, 2) as delivered,
+                coalesce(sum(i.quantity) filter (where reversed_on between ? and ?), 0)::numeric(20, 2) as reversed,
+                (coalesce(sum(i.quantity) filter (where distributed_on >= ?), 0) - coalesce(sum(i.quantity) filter (where reversed_on between ? and ?), 0))::numeric(20, 2) as total
+                SQL, [$period['from'], $period['from'], $period['to'], $period['from'], $period['from'], $period['to']])->get();
 
         $of = function (int $level, ?string $branchId) use ($paid, $unpaid) {
             $in = fn (Collection $rows) => $rows->where('level', $level)->where('branch_id', $branchId);
@@ -199,7 +208,7 @@ class ReportService extends FinanceService
             'branches' => $this->byBranch($branches, fn (object $row) => $of(0, $row->branch_id)),
             ...$of(1, null),
             // Never the recipient. Whoever sees totals does not have to know of single deliveries.
-            ...($this->access->hasPermission($actor, self::VIEW_DELIVERIES) ? ['deliveries' => $this->deliveryLines($actor, $period)] : []),
+            ...($this->access->hasPermission($actor, self::VIEW_DELIVERIES) ? $this->deliveryLines($actor, $period) : []),
         ];
     }
 
@@ -234,20 +243,24 @@ class ReportService extends FinanceService
             ->selectRaw("case when t.type = 'transfer' then case when t.source_account_id = ? then t.destination_account_id else t.source_account_id end end as other_account_id", [$account->id])
             ->selectRaw('case when t.destination_account_id = ? then t.amount end as "in", case when t.source_account_id = ? then t.amount end as out', [$account->id, $account->id])
             ->selectRaw("(?::numeric + sum({$change}) over (order by t.transaction_date, t.transaction_number))::numeric(20, 2) as balance", [$opening, $account->id])
-            ->orderBy('t.transaction_date')->orderBy('t.transaction_number')->get()->map(fn (object $row) => (array) $row)->all();
+            ->orderBy('t.transaction_date')->orderBy('t.transaction_number')
+            // Balances are worked out before the page is taken.
+            ->forPage($period['page'], $period['per_page'])->get()->map(fn (object $row) => (array) $row)->all();
     }
 
-    /** @return list<array<string, mixed>> Deliveries of money made in the period. */
+    /** @return array<string, mixed> Deliveries of money made in the period, for whoever can open their requests now. */
     private function deliveryLines(User $actor, array $period): array
     {
-        $timezone = $this->context->current()->timezone;
+        // The totals follow the branch of the delivery. Its request follows the family, which may have moved since.
+        $deliveries = $this->deliveries($actor, $period)->where('distributed_on', '>=', $period['from'])
+            ->whereHas('request', fn (Builder $request) => $request->reachableBy($actor));
 
-        return $this->deliveries($actor, $period)->where('distributed_on', '>=', $period['from'])
-            ->with(['request:id,tenant_id,request_number', 'payment.reversal'])->withSum('items as amount', 'quantity')->orderBy('distributed_on')->orderBy('created_at')->orderBy('id')->get()
-            ->map(function (Distribution $delivery) use ($period, $timezone) {
+        return [...$this->paging($period, $deliveries->count()), 'deliveries' => $deliveries
+            ->with(['request:id,tenant_id,request_number', 'payment.reversal'])->withSum('items as amount', 'quantity')->orderBy('distributed_on')->orderBy('created_at')->orderBy('id')
+            ->forPage($period['page'], $period['per_page'])->get()->map(function (Distribution $delivery) use ($period) {
                 $payment = $delivery->payment?->type === TransactionType::Expense ? $delivery->payment : null;
                 $reversal = $payment?->reversal;
-                $reversedOn = $payment === null ? $delivery->reversed_at?->setTimezone($timezone)->toDateString() : $reversal?->transaction_date->toDateString();
+                $reversedOn = $payment === null ? $delivery->reversed_on?->toDateString() : $reversal?->transaction_date->toDateString();
                 $isIncluded = $reversedOn !== null && $reversedOn <= $period['to'] && ($reversal === null || $period['last_number'] === null || $reversal->transaction_number <= $period['last_number']);
 
                 return [
@@ -261,7 +274,7 @@ class ReportService extends FinanceService
                     },
                     'reversed_on' => $isIncluded ? $reversedOn : null,
                 ];
-            })->all();
+            })->all()];
     }
 
     /** Deliveries of money through the end of the period, in the user's branches. */
@@ -269,7 +282,7 @@ class ReportService extends FinanceService
     {
         return $this->access->limitToBranches(Distribution::query(), $actor)->where('kind', 'money')->where('distributed_on', '<=', $period['to'])
             ->when($period['branch_id'], fn (Builder $query, string $id) => $query->where('branch_id', $id))
-            ->when($period['locked_at'], fn (Builder $query, string $time) => $query->where('assistance_distributions.created_at', '<=', $time));
+            ->when($period['closing_number'], fn (Builder $query, int $number) => $query->where('closings_before', '<', $number));
     }
 
     /** Transactions of the period in the user's branches. Those of the whole organization need access to all of it. */
@@ -315,26 +328,35 @@ class ReportService extends FinanceService
             throw new AuthorizationException;
         }
 
+        // Nobody should take the total of some branches for that of the organization.
+        $period['scope'] = match (true) {
+            $period['branch_id'] !== null => 'branch',
+            $this->access->hasOrganizationWideAccess($actor) => 'organization',
+            default => 'own_branches',
+        };
+
         return $period;
     }
 
-    /** @return array{from: string, to: string, branch_id: ?string, is_closed: bool, closing_id: ?string, last_number: ?int, locked_at: ?string} */
+    /** @return array{from: string, to: string, branch_id: ?string, page: int, per_page: int, is_closed: bool, closing_id: ?string, last_number: ?int, closing_number: ?int} */
     private function period(array $rules, array $input, bool $isDetailed): array
     {
         $data = Validator::make($input, [
             'from' => ['bail', 'required', ...$this->dayRules()], 'to' => ['bail', 'required', ...$this->dayRules(), 'after_or_equal:from'],
             ...$rules, ...$this->closingRules(),
+            ...($isDetailed ? ['page' => ['sometimes', 'required', 'integer', 'between:1,1000000'], 'per_page' => ['sometimes', 'required', 'integer', 'between:1,'.self::MAX_PER_PAGE]] : []),
         ])->validate();
         $this->ensure(! $isDetailed || Carbon::parse($data['from'])->diffInDays($data['to']) < self::MAX_DAYS, 'to', 'Choose at most '.self::MAX_DAYS.' days.');
 
-        return ['from' => $data['from'], 'to' => $data['to'], 'branch_id' => $data['branch_id'] ?? null, ...$this->books($data['to'], $data['closing_id'] ?? null)];
+        return ['from' => $data['from'], 'to' => $data['to'], 'branch_id' => $data['branch_id'] ?? null,
+            'page' => (int) ($data['page'] ?? 1), 'per_page' => (int) ($data['per_page'] ?? self::MAX_PER_PAGE), ...$this->books($data['to'], $data['closing_id'] ?? null)];
     }
 
     /**
      * Whether the days are closed, and by which closing. If one is named, only what it covered is counted:
      * what was posted after the books were opened again is left out.
      *
-     * @return array{is_closed: bool, closing_id: ?string, last_number: ?int, locked_at: ?string}
+     * @return array{is_closed: bool, closing_id: ?string, last_number: ?int, closing_number: ?int}
      */
     private function books(string $lastDay, ?string $closingId): array
     {
@@ -347,16 +369,22 @@ class ReportService extends FinanceService
         }
 
         return [
-            'is_closed' => $isClosed, 'closing_id' => $isClosed ? $closing->id : null,
+            // Only an ID that can be sent back.
+            'is_closed' => $isClosed, 'closing_id' => $isClosed && $closing->last_transaction_number !== null ? $closing->id : null,
             'last_number' => $closingId === null ? null : $closing->last_transaction_number,
-            // As PostgreSQL gave it, to the microsecond.
-            'locked_at' => $closingId === null ? null : $closing->getRawOriginal('locked_at'),
+            'closing_number' => $closingId === null ? null : $closing->number,
         ];
     }
 
     private function heading(array $period): array
     {
-        return [...array_diff_key($period, ['last_number' => 1, 'locked_at' => 1]), 'currency' => $this->context->current()->currency_code];
+        return [...array_diff_key($period, ['page' => 1, 'per_page' => 1, 'last_number' => 1, 'closing_number' => 1]), 'currency' => $this->context->current()->currency_code];
+    }
+
+    /** Named as in the other lists. */
+    private function paging(array $period, int $total): array
+    {
+        return ['current_page' => $period['page'], 'per_page' => $period['per_page'], 'last_page' => max(1, (int) ceil($total / $period['per_page'])), 'total' => $total];
     }
 
     private function dayRules(): array

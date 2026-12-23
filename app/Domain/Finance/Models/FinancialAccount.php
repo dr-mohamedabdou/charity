@@ -23,7 +23,7 @@ class FinancialAccount extends Model implements LimitedAccess
     public const VIEW = 'financial_accounts.view';
 
     /** Reaches every account in the user's branches without being assigned to it. */
-    private const OVERSEE = 'financial_accounts.oversee';
+    public const OVERSEE = 'financial_accounts.oversee';
 
     protected $guarded = ['*'];
 

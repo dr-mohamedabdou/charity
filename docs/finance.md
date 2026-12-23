@@ -176,7 +176,14 @@ Reports are worked out from posted transactions each time; no totals are stored.
 | `GET /financial-reports/assistance-payments` | What was paid, and what was handed out unpaid | `financial_reports.view`; single deliveries also need `assistance_distributions.view` |
 | `GET /financial-reports/summary` | Income, expenses, the part that was assistance, and the difference, by branch | `financial_reports.view` |
 
-All but `balances` need `from` and `to`, both included. Lists of single transactions or deliveries cover at most 366 days.
+All but `balances` need `from` and `to`, both included. Lists of single transactions or deliveries cover at most 366 days, and are
+read in pages with `page` and `per_page`, at most and by default 500. `last_page` tells how many there are. Totals and balances
+always cover everything. Each page is read on its own: while days are open, compare the totals to see whether something was added,
+or send a `closing_id`.
+
+`scope` says what the totals cover: `organization`, `own_branches` or `branch`, and in balances `organization` or `own_accounts`.
+Anything but `organization` can be a part only.
+
 Totals accept a `branch_id`. A branch one cannot reach is refused in the same way as one that does not exist.
 
 - **`financial_reports.view` shows totals of one's branches whichever account paid**, also to people without any account. Grant it
@@ -195,23 +202,28 @@ Totals accept a `branch_id`. A branch one cannot reach is refused in the same wa
 | `not_recorded` | Money delivered before the start of finance, so without a payment |
 | `returned_from_before_start` | Money of such a delivery that came back. Income, not a negative expense |
 
-Vouchers and `not_recorded` count as reversed on the day of the reversal. Goods have no amount of money and are left out, as is
+Vouchers and `not_recorded` count as reversed on the day of the reversal, which PostgreSQL fixes at that moment. Goods have no amount of money and are left out, as is
 whatever is approved or allocated but not delivered. Recipients are never shown.
+
+Totals follow the branch in which something was delivered. Single deliveries are listed for people who can also open the request now,
+so after a family has moved to another branch, the list can be shorter than the totals.
 
 ### Reports of closed days
 
 `is_closed` says that every day of the report is closed. Such a report stays the same: later corrections and refunds have open
 dates, and a line does not mention a reversal from after the period. If it is false, the figures can still change.
 
-Books can be opened again, though. Each closing therefore remembers the last transaction number it covered. A report of closed days
+Books can be opened again, though. Each closing therefore remembers the last transaction number it covered, and each delivery of
+money the last closing before it. A report of closed days
 returns a `closing_id`; **sending it back gives the same figures again**, even after the books were opened, changed and
 closed once more. Keep it with every report that is handed on.
 
 - Names of categories, accounts and branches are always the present ones. Their codes never change.
 - A wrong delivery from before the start can still be [recorded again](#mistakes-from-before-the-start) with its old date. So
-  assistance reports that reach back before the start are never `is_closed` on their own, but can be repeated with a `closing_id`.
+  assistance reports that reach back before the start, or were made before the setup, are never `is_closed` and offer no
+  `closing_id`. One from the list of closings can still be sent, and then always gives the same figures.
 - What a person sees also depends on their present branches, accounts and permissions.
-- Closings made before this version did not record what they covered, and cannot be named.
+- Closings made before this version did not record what they covered. Their days are closed, but `closing_id` is null.
 
 Every report is read from a single moment, so its parts fit together while others post. Its routes use `tenant:snapshot`, a
 read-only transaction at `REPEATABLE READ`; `ReportService` refuses to run without it.
@@ -263,6 +275,7 @@ Besides row-level security, forced on all seven tables:
 | Posting, closing and ending an account are refused at any isolation level but `READ COMMITTED`, at which the checks above are certain | Trigger |
 | Only past days are closed; opening again has a reason; no closing is changed or deleted | Trigger, column privileges |
 | A closing records the last transaction number, after waiting for all postings that had begun | Trigger |
+| A delivery of money records the last closing before it, and the day of its reversal, which must be open | Trigger, column privileges |
 | A delivery of money and its payment match and are reversed together; nothing else is linked to a payment | Triggers at the end of the transaction, unique index |
 | Whoever pays or takes back is active and has the permissions, branch and account; the same for handing out vouchers, without an account | Triggers |
 | Only a reversed delivery from before the start is replaced, once, in its request, and by nothing larger | Triggers, unique index, foreign key |
@@ -325,10 +338,11 @@ works with the new tables as long as no organization is set up.
 php artisan migrate --database=pgsql_owner --force
 ```
 
-This runs `2026_12_27_000001`, `2026_12_28_000001`, `2026_12_29_000001`, `2026_12_30_000001` and `2026_12_31_000001` to `2026_12_31_000004`, and `2027_01_01_000001`. The first fails, changing nothing, if a request holds money in
+This runs `2026_12_27_000001`, `2026_12_28_000001`, `2026_12_29_000001`, `2026_12_30_000001` and `2026_12_31_000001` to `2026_12_31_000004`, `2027_01_01_000001` and `2027_01_02_000001`. The first fails, changing nothing, if a request holds money in
 another currency or a quantity that is not a number. Do not roll them back once accounts are in use: that deletes them. The third
 refuses to be rolled back while there are reversals of any organization. `2026_12_31_000004` refuses, before anything is changed, while
-there is a setup, a cheque or a reversal with a kind, and the last one while any closing has recorded what it covered. No migration changes existing deliveries or sets an organization up.
+there is a setup, a cheque or a reversal with a kind, and the last two while any closing has recorded what it covered.
+The last one works out the days of earlier reversals, with the organization's present timezone. No migration changes existing deliveries or sets an organization up.
 
 ```bash
 php artisan db:seed --class=PermissionSeeder --force
@@ -337,7 +351,7 @@ php artisan db:seed --class=PermissionSeeder --force
 Then assign the permissions to roles. At least two people are needed: one records and another posts. People who
 deliver or reverse money also need the financial permission [above](#payments-of-assistance), and the account.
 
-- [ ] `php artisan migrate:status --database=pgsql_owner` shows all nine as `Ran`.
+- [ ] `php artisan migrate:status --database=pgsql_owner` shows all ten as `Ran`.
 - [ ] The query below returns 7 rows, all `t`.
 - [ ] A user with `financial_accounts.view` but no assignment gets an empty list from `GET /financial-accounts`.
 

@@ -376,8 +376,8 @@ class FinanceIsolationTest extends FinanceTestCase
             where proname in ('prepare_financial_transaction', 'check_financial_posting', 'check_financial_account_end', 'check_financial_closing', 'check_books_are_open',
                 'require_read_committed', 'check_financial_setup', 'keep_books_closed_before_start', 'keep_setup_categories',
                 'check_money_delivery', 'match_reversed_delivery', 'check_assistance_payment', 'user_may', 'check_assistance_payer',
-                'require_cheque_number', 'check_finance_is_set_up', 'record_what_closing_covers') order by proname");
-        $this->assertCount(17, $functions);
+                'require_cheque_number', 'check_finance_is_set_up', 'record_what_closing_covers', 'keep_closed_reports_of_assistance') order by proname");
+        $this->assertCount(18, $functions);
         $this->assertSame('{security_invoker=true}', DB::table('pg_class')->where('relname', 'financial_movements')->value('reloptions'));
         foreach ($functions as $function) {
             $this->assertSame([false, 'search_path=public, pg_temp'], [$function->prosecdef, $function->settings], $function->proname);

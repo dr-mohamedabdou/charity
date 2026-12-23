@@ -18,13 +18,13 @@ class Distribution extends RequestRecord
     protected $table = 'assistance_distributions';
 
     /** Assistance sees whether a delivery was paid, but not from where. */
-    protected $hidden = ['tenant_id', 'request', 'payment'];
+    protected $hidden = ['tenant_id', 'request', 'payment', 'reversed_on', 'closings_before'];
 
     protected $appends = ['payment_status'];
 
     protected function casts(): array
     {
-        return ['distributed_on' => 'date:Y-m-d', 'created_at' => 'datetime', 'reversed_at' => 'datetime', 'returned_on' => 'date:Y-m-d'];
+        return ['distributed_on' => 'date:Y-m-d', 'created_at' => 'datetime', 'reversed_at' => 'datetime', 'returned_on' => 'date:Y-m-d', 'reversed_on' => 'date:Y-m-d'];
     }
 
     /** The payment or, for a delivery made before finance was set up, the return of its money. */

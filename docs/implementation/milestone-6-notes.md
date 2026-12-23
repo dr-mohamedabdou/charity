@@ -75,4 +75,8 @@ were built last.
 - Saving finished reports was left out. The same figures can be worked out again, and stored copies could disagree with them.
 - A statement needs permission for the account's balance and its transactions. `financial_reports.view` opens no account.
 - Vouchers count as reversed on the day of the reversal, because no payment gives another date.
+- The review of 6C.2 found that times are not enough for deliveries either. They now record the closing before them and the day of
+  their reversal. A `closing_id` is offered only if it repeats the report.
+- Not decided yet: whether views of reports are logged, and whether statements show request numbers to people without
+  permission for assistance.
 - What an account manager typed as an account number is shortened in the account's history as well.

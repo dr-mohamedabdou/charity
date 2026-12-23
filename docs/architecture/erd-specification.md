@@ -427,6 +427,8 @@ erDiagram
     uuid recipient_beneficiary_id FK
     uuid replaces_distribution_id FK
     timestamp reversed_at
+    date reversed_on
+    int closings_before
     string reversal_kind
     date returned_on
   }

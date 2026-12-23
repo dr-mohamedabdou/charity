@@ -194,7 +194,7 @@ class BeforeSetupTest extends PaymentTestCase
         $this->act(DistributionService::class, 'reverse', $this->admin, $wrong, ['reason' => 'x']);
         $this->deliver($this->request, [$this->money->id => 20], ['distributed_on' => '2026-06-17', 'delivery_method' => 'voucher']);
         $tables = ['financial_accounts', 'financial_transactions', 'financial_categories', 'assistance_requests', 'assistance_allocations', 'assistance_distributions', 'assistance_distribution_items'];
-        $new = ['assistance_distribution_id', 'reversal_kind', 'replaces_distribution_id', 'returned_on'];
+        $new = ['assistance_distribution_id', 'reversal_kind', 'replaces_distribution_id', 'returned_on', 'reversed_on', 'closings_before'];
         $owner = $this->owner();
         $default = DB::getDefaultConnection();
         DB::setDefaultConnection('pgsql_owner');
@@ -205,8 +205,8 @@ class BeforeSetupTest extends PaymentTestCase
             $read = fn () => array_map(fn ($table) => $owner->table($table)->orderBy('id')->get()->map(fn ($row) => array_diff_key((array) $row, array_flip($table === 'financial_transactions' ? array_diff($new, ['reversal_kind']) : $new)))->all(), $tables);
             $before = $read();
             $this->assertCount(4, $before[1]);
-            $migrations = array_map(fn ($path) => require $path, glob(database_path('migrations/2026_12_31_*.php')));
-            $this->assertCount(4, $migrations);
+            $migrations = array_map(fn ($path) => require $path, [...glob(database_path('migrations/2026_12_31_*.php')), ...glob(database_path('migrations/2027_*.php'))]);
+            $this->assertCount(6, $migrations);
             array_map(fn ($migration) => $migration->down(), array_reverse($migrations));
             $this->assertEquals($before, $read());
             array_map(fn ($migration) => $migration->up(), $migrations);

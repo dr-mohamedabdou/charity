@@ -4,6 +4,7 @@ namespace Tests\Feature\Finance;
 
 use App\Domain\Assistance\Models\Distribution;
 use App\Domain\Assistance\Services\DistributionService;
+use App\Domain\Beneficiaries\Services\FamilyService;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Services\AccountService;
 use App\Domain\Finance\Services\CategoryService;
@@ -22,6 +23,8 @@ use Tests\Feature\RunsConcurrently;
 class ReportsTest extends PaymentTestCase
 {
     use RunsConcurrently;
+
+    private const MIGRATION = '2027_01_02_000001_keep_assistance_reports_of_closed_days.php';
 
     private const ALL = ['from' => '2026-06-16', 'to' => '2026-06-20'];
 
@@ -63,6 +66,7 @@ class ReportsTest extends PaymentTestCase
         // Part of the period begins with what came before, and does not know of a later reversal.
         $part = $this->statement($box, ['from' => '2026-06-17', 'to' => '2026-06-18']);
         $this->assertSame(['100.00', '50.55', '30.00', '120.55', 3], [...$this->pick($part, 'opening_balance', 'total_in', 'total_out', 'closing_balance'), count($part['transactions'])]);
+        $this->assertSame(3, $part['total']);
         $this->assertNull($part['transactions'][1]['reversed_by_number']);
         $this->assertSame(['-0.55', '0.55', '-0.55'], [($other = $this->statement($bank))['closing_balance'], $other['total_out'], $other['transactions'][0]['balance']]);
         $empty = $this->statement($this->account('NEW'));
@@ -316,7 +320,11 @@ class ReportsTest extends PaymentTestCase
             $this->assertSame(1, $owner->table('financial_closings')->where('id', $closing->id)->update(['last_transaction_number' => null, 'locked_at' => null]));
         });
         $this->getReport('summary', ['from' => '2026-06-16', 'to' => '2026-06-18', 'closing_id' => $closing->id])->assertJsonValidationErrorFor('closing_id');
-        $this->getReport('summary', ['from' => '2026-06-16', 'to' => '2026-06-18'])->assertOk()->assertJson(['is_closed' => true]);
+        // Its ID is not offered either, although the days are closed.
+        foreach (['summary', 'income', 'expenses', 'assistance-payments'] as $name) {
+            $this->assertSame([true, null], $this->pick($this->report($name, ['to' => '2026-06-18']), 'is_closed', 'closing_id'));
+        }
+        $this->assertSame([true, null], $this->pick($this->report('balances', ['as_of' => '2026-06-18']), 'is_closed', 'closing_id'));
     }
 
     public function test_totals_are_limited_to_the_branches_of_the_user(): void
@@ -501,6 +509,217 @@ class ReportsTest extends PaymentTestCase
         $this->assertSame(2, $row->last_transaction_number);
         $this->assertLessThan(collect($this->rows('financial_transactions'))->firstWhere('id', $draft)->posted_at, $row->created_at);
         $this->assertSame('12.00', $this->report('income', ['from' => '2026-06-16', 'to' => '2026-06-18', 'closing_id' => $id])['total']);
+    }
+
+    public function test_an_assistance_report_offers_only_a_closing_that_repeats_it(): void
+    {
+        $period = ['from' => '2026-06-15', 'to' => '2026-06-15'];
+        $wrong = $this->give(5, ['distributed_on' => '2026-06-15']);
+        $figures = fn (array $input) => $this->pick($this->report('assistance-payments', $input), 'is_closed', 'closing_id', 'not_recorded', 'deliveries');
+        $delivered = fn (array $input) => [($report = $figures($input))[0], $report[1], $report[2]['delivered'], array_column($report[3], 'amount')];
+        // Without a setup, closed days still take deliveries.
+        $first = $this->act(ClosingService::class, 'close', $this->admin, ['closed_through' => '2026-06-14'])->id;
+        $this->assertSame([false, null, '0.00', []], $delivered(['from' => '2026-06-14', 'to' => '2026-06-14']));
+        $this->begin();
+        $closing = $this->withDatabaseTenant($this->tenantA, fn () => DB::table('financial_closings')->orderByDesc('number')->value('id'));
+        $this->assertNotSame($first, $closing);
+        $named = $figures([...$period, 'closing_id' => $closing]);
+        $this->assertSame([true, $closing], array_slice($named, 0, 2));
+
+        $this->takeBack($wrong, 'correction');
+        $this->give(4, ['distributed_on' => '2026-06-15', 'replaces_distribution_id' => $wrong->id]);
+        $this->assertSame([false, null, '9.00', ['5.00', '4.00']], $delivered($period));
+        $this->assertSame([false, null], array_slice($figures(['from' => '2026-06-15', 'to' => '2026-06-18']), 0, 2));
+        $this->assertSame($named, $figures([...$period, 'closing_id' => $closing]));
+
+        // From the start, whatever is offered repeats the report.
+        $next = $this->act(ClosingService::class, 'close', $this->admin, ['closed_through' => '2026-06-18'])->id;
+        $report = $this->report('assistance-payments', $closed = ['from' => '2026-06-16', 'to' => '2026-06-18']);
+        $this->assertSame([true, $next], $this->pick($report, 'is_closed', 'closing_id'));
+        $this->assertSame($report, $this->report('assistance-payments', [...$closed, 'closing_id' => $next]));
+        $this->assertSame([true, $next, '9.00', ['5.00', '4.00']], $delivered([...$period, 'closing_id' => $next]));
+    }
+
+    public function test_deliveries_dated_in_closed_days_before_the_setup_are_not_called_closed(): void
+    {
+        $closing = $this->act(ClosingService::class, 'close', $this->admin, ['closed_through' => '2026-06-18'])->id;
+        $period = ['from' => '2026-06-16', 'to' => '2026-06-18'];
+        $this->assertSame([false, null], $this->pick($this->report('assistance-payments', $period), 'is_closed', 'closing_id'));
+        $this->give(5, ['distributed_on' => '2026-06-17']);
+        $this->assertSame('5.00', $this->report('assistance-payments', $period)['not_recorded']['total']);
+        $this->assertSame('0.00', $this->report('assistance-payments', [...$period, 'closing_id' => $closing])['not_recorded']['total']);
+        // Nothing can be posted there, so the other reports are closed.
+        $this->assertSame([true, $closing], $this->pick($this->report('summary', $period), 'is_closed', 'closing_id'));
+    }
+
+    public function test_a_delivery_that_waited_for_a_closing_is_not_part_of_it(): void
+    {
+        // Its transaction begins first, so its own time is before that of the closing.
+        [$delivering, $closing] = [$this->connect(), $this->connect()];
+        $id = (string) Str::uuid();
+        pg_query($delivering, 'select now()');
+        $closed = pg_fetch_result(pg_query_params($closing, 'insert into financial_closings (tenant_id, closed_through, closed_by_user_id) values ($1, $2, $3) returning id', [$this->tenantA->id, '2026-06-18', $this->admin->id]), 0, 0);
+        pg_send_query_params($delivering, "insert into assistance_distributions (id, tenant_id, assistance_request_id, distributed_on, delivery_method, recipient_name, recipient_relationship, acknowledgement, client_reference, recorded_by_user_id, kind)
+            values ($1, $2, $3, '2026-06-17', 'cash', 'Invented', 'Neighbour', 'verbal', $4, $5, 'money')", [$id, $this->tenantA->id, $this->request->id, (string) Str::uuid(), $this->admin->id]);
+        $this->waitUntilBlocked(1);
+        pg_query($closing, 'commit');
+        while (pg_get_result($delivering) !== false);
+        $this->assertNotFalse(pg_query_params($delivering, 'insert into assistance_distribution_items (tenant_id, distribution_id, assistance_request_id, allocation_id, quantity) values ($1, $2, $3, $4, 6)', [$this->tenantA->id, $id, $this->request->id, $this->money->id]));
+        $this->assertNotFalse(pg_query($delivering, 'commit'));
+
+        $this->assertLessThan(collect($this->rows('financial_closings'))->firstWhere('id', $closed)->locked_at, collect($this->rows('assistance_distributions'))->firstWhere('id', $id)->created_at);
+        $delivered = fn (array $input) => $this->report('assistance-payments', ['from' => '2026-06-16', 'to' => '2026-06-18', ...$input])['not_recorded']['delivered'];
+        $this->assertSame(['6.00', '0.00'], [$delivered([]), $delivered(['closing_id' => $closed])]);
+    }
+
+    public function test_the_day_of_a_reversal_is_fixed_and_open(): void
+    {
+        $this->begin();
+        $voucher = $this->give(20, ['delivery_method' => 'voucher', 'distributed_on' => '2026-06-17']);
+        $other = $this->give(1, ['delivery_method' => 'voucher', 'distributed_on' => '2026-06-17']);
+        $this->travelTo('2026-06-19 22:30:00'); // The 20th in Cairo.
+        $this->takeBack($voucher, 'correction');
+        $this->travelTo('2026-06-21 12:00:00');
+        $closing = $this->act(ClosingService::class, 'close', $this->admin, ['closed_through' => '2026-06-19'])->id;
+        $period = ['from' => '2026-06-16', 'to' => '2026-06-19', 'closing_id' => $closing];
+        $before = $this->report('assistance-payments', $period);
+        $this->assertSame(['21.00', '0.00'], $this->pick($before['vouchers'], 'delivered', 'reversed'));
+        $this->assertSame('20.00', $this->report('assistance-payments', ['from' => '2026-06-20', 'to' => '2026-06-20'])['vouchers']['reversed']);
+
+        $reverse = fn (string $time) => $this->withDatabaseTenant($this->tenantA, fn () => DB::table('assistance_distributions')->where('id', $other->id)
+            ->update(['reversed_at' => $time, 'reversed_by_user_id' => $this->reverser->id, 'reversal_reason' => 'x', 'reversal_kind' => 'correction']));
+        // The last second of the closed day in Cairo, then the first one of the next day.
+        $this->assertSqlState('23514', fn () => $reverse('2026-06-19 20:59:59+00'));
+        $this->assertSame(1, $reverse('2026-06-19 21:00:00+00'));
+        foreach (['reversed_on' => '2026-06-17', 'closings_before' => 0] as $column => $value) {
+            $this->assertSqlState('42501', fn () => $this->withDatabaseTenant($this->tenantA, fn () => DB::table('assistance_distributions')->update([$column => $value])));
+        }
+
+        // What the closings covered would be lost.
+        $this->assertRollbackIsRefused(self::MIGRATION);
+        $this->owner()->table('tenants')->where('id', $this->tenantA->id)->update(['timezone' => 'UTC']);
+        $this->assertSame($before, $this->report('assistance-payments', $period));
+        // Even without closings, the days could not be worked out again.
+        $this->owner()->transaction(function ($owner) {
+            $owner->select("select set_config('app.current_tenant_id', ?, true)", [$this->tenantA->id]);
+            $owner->table('financial_closings')->update(['last_transaction_number' => null, 'locked_at' => null]);
+        });
+        $this->assertRollbackIsRefused(self::MIGRATION);
+        $this->owner()->table('tenants')->where('id', $this->tenantA->id)->update(['timezone' => 'Africa/Cairo']);
+
+        // With it as it was, nothing is lost by going back and forward again.
+        $owner = $this->owner();
+        $default = DB::getDefaultConnection();
+        DB::setDefaultConnection('pgsql_owner');
+        $owner->beginTransaction();
+        try {
+            $owner->select("select set_config('app.current_tenant_id', ?, true)", [$this->tenantA->id]);
+            $read = fn () => array_map(fn ($table) => $owner->table($table)->orderBy('id')->get()->map(fn ($row) => (array) $row)->all(), ['assistance_distributions', 'assistance_distribution_items', 'assistance_allocations', 'financial_closings', 'financial_transactions']);
+            $rows = $read();
+            $this->assertSame([2, 2], [count($rows[0]), count(array_filter(array_column($rows[0], 'reversed_on')))]);
+            $migration = require database_path('migrations/'.self::MIGRATION);
+            $migration->down();
+            $without = $rows;
+            $without[0] = array_map(fn ($row) => array_diff_key($row, ['reversed_on' => 1, 'closings_before' => 1]), $rows[0]);
+            $this->assertEquals($without, $read());
+            $migration->up();
+            $this->assertEquals($rows, $read());
+        } finally {
+            $owner->rollBack();
+            DB::setDefaultConnection($default);
+        }
+    }
+
+    public function test_single_deliveries_follow_the_present_branch_of_the_family(): void
+    {
+        $this->begin();
+        $box = $this->account();
+        $this->posted($box, 100, '2026-06-16');
+        $this->give(10, ['delivery_method' => 'cash', 'account_id' => $box->id]);
+        $this->give(3, ['delivery_method' => 'voucher']);
+        [$near, $far, $both] = array_map(fn ($branches) => $this->createUser($this->tenantA, strtolower(implode($branches)).'@a.test', [ReportService::VIEW, 'assistance_distributions.view'], $branches), [['A1'], ['A2'], ['A1', 'A2']]);
+        $seen = fn (User $user) => [($report = $this->report('assistance-payments', [], $user))['paid']['total'], $report['vouchers']['total'], count($report['deliveries']), $report['total'],
+            $this->send($user, 'GET', "/assistance-requests/{$this->request->id}/distributions")->status()];
+        $this->assertSame([['10.00', '3.00', 2, 2, 200], ['0.00', '0.00', 0, 0, 403]], array_map($seen, [$near, $far]));
+
+        $this->act(FamilyService::class, 'moveToBranch', $this->admin, $this->family, ['branch_id' => $this->branches['A2']]);
+        // The money was given in the first branch, so its totals stay there.
+        $this->assertSame([['10.00', '3.00', 0, 0, 403], ['0.00', '0.00', 0, 0, 200], ['10.00', '3.00', 2, 2, 200], ['10.00', '3.00', 2, 2, 200]], array_map($seen, [$near, $far, $both, $this->admin]));
+    }
+
+    public function test_a_report_says_what_its_totals_cover(): void
+    {
+        $this->begin();
+        $box = $this->account();
+        $codes = [ReportService::VIEW, 'financial_accounts.view_balances'];
+        $wide = $this->createUser($this->tenantA, 'wide@a.test', $codes, [], ['organization_wide_access' => true]);
+        // Every branch is still not what belongs to the whole organization.
+        $all = $this->createUser($this->tenantA, 'all@a.test', [...$codes, 'financial_accounts.oversee'], ['A1', 'A2']);
+
+        foreach (['income', 'expenses', 'summary', 'assistance-payments'] as $name) {
+            $this->assertSame(['organization', 'organization', 'own_branches'], array_map(fn ($user) => $this->report($name, [], $user)['scope'], [$this->admin, $wide, $all]));
+            $this->assertSame(['branch', 'branch'], array_map(fn ($user) => $this->report($name, ['branch_id' => $this->branches['A1']], $user)['scope'], [$this->admin, $all]));
+        }
+        $this->assertSame(['organization', 'own_accounts', 'own_accounts'], array_map(fn ($user) => $this->report('balances', [], $user)['scope'], [$this->admin, $wide, $all]));
+        $this->assertArrayNotHasKey('scope', $this->statement($box));
+    }
+
+    public function test_lists_are_read_in_pages_with_the_same_totals(): void
+    {
+        $this->begin();
+        $box = $this->account();
+        $this->posted($box, 1000, '2026-06-16');
+        foreach (range(1, 6) as $amount) {
+            // Several on one day, saved in another order than their dates.
+            $this->give($amount, ['delivery_method' => $amount % 2 ? 'cash' : 'voucher', ...($amount % 2 ? ['account_id' => $box->id] : []), 'distributed_on' => '2026-06-'.(20 - $amount % 3)]);
+        }
+        $this->spend($box, 7, '2026-06-17');
+
+        $reports = ['transactions' => fn (array $input) => $this->statement($box, [...self::ALL, ...$input]), 'deliveries' => fn (array $input) => $this->report('assistance-payments', $input)];
+        foreach ($reports as $list => $read) {
+            $all = $read([]);
+            $count = count($all[$list]);
+            $this->assertSame([1, 500, 1, $count], $this->pick($all, 'current_page', 'per_page', 'last_page', 'total'));
+            $lines = [];
+            foreach (range(1, $last = (int) ceil($count / 2)) as $page) {
+                $part = $read(['page' => $page, 'per_page' => 2]);
+                $this->assertSame([$page, 2, $last, $count], $this->pick($part, 'current_page', 'per_page', 'last_page', 'total'));
+                $this->assertLessThanOrEqual(2, count($part[$list]));
+                array_push($lines, ...$part[$list]);
+                $other = [$list => 1, 'current_page' => 1, 'per_page' => 1, 'last_page' => 1];
+                $this->assertSame(array_diff_key($all, $other), array_diff_key($part, $other));
+            }
+            $this->assertSame($all[$list], $lines);
+            $this->assertSame([], $read(['page' => $last + 1, 'per_page' => 2])[$list]);
+        }
+        $this->assertSame([5, 6], [count($reports['transactions']([])['transactions']), count($reports['deliveries']([])['deliveries'])]);
+        $this->assertSame([1, 1, 0], $this->pick($this->statement($this->account('NEW')), 'current_page', 'last_page', 'total'));
+
+        foreach ([['page' => 0], ['page' => 'x'], ['page' => 1000001], ['per_page' => 0], ['per_page' => 501], ['per_page' => '']] as $input) {
+            $this->getStatement($box->id, [...self::ALL, ...$input])->assertJsonValidationErrorFor(key($input));
+            $this->getReport('assistance-payments', [...self::ALL, ...$input])->assertJsonValidationErrorFor(key($input));
+        }
+        // Whoever may not see single deliveries learns nothing from pages.
+        $viewer = $this->createUser($this->tenantA, 'v@a.test', [ReportService::VIEW], ['A1']);
+        $this->assertSame([], array_intersect(['deliveries', 'total', 'last_page'], array_keys($this->report('assistance-payments', [], $viewer))));
+    }
+
+    /** Row-level security does the same, but no query should depend on it alone. */
+    public function test_queries_on_items_of_deliveries_name_the_tenant(): void
+    {
+        $this->begin();
+        $this->give(3, ['delivery_method' => 'voucher']);
+        $queries = [];
+        DB::listen(function ($query) use (&$queries) {
+            if (preg_match('/assistance_distribution_items" as "i"|from "assistance_distribution_items"/', $query->sql)) {
+                $queries[] = $query->sql;
+            }
+        });
+        $this->assertSame('3.00', $this->report('assistance-payments')['vouchers']['total']);
+        $this->assertCount(2, $queries);
+        foreach ($queries as $sql) {
+            $this->assertMatchesRegularExpression('/"(i|assistance_distribution_items)"\."tenant_id" = ("assistance_distributions"\."tenant_id"|\?)/', $sql);
+        }
     }
 
     private function begin(): void
