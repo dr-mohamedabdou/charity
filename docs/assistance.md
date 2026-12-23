@@ -110,7 +110,10 @@ its new branch continues the work.
 Run the commands for the database where the owner role's credentials are configured, not on a production web or queue
 server.
 
-**1. Stop the application on every web and queue server.** The sixth migration and its code must start together:
+Before real organizations use the application, the [requirements for go-live](implementation/pre-go-live-requirements.md)
+must also be met.
+
+**1. Close the application on every web and queue server.** The sixth migration and its code must start together:
 edits by old code are not recorded, so those editors could approve, and new code fails without the migration.
 
 ```bash
@@ -119,21 +122,29 @@ php artisan down
 
 Wait until running requests have ended, and stop the queue workers.
 
-**2. Install the new code everywhere, and migrate as the owner role.**
+**2. Install the new code everywhere, restart PHP so that no old code is left, and migrate as the owner role.**
 
 ```bash
 php artisan migrate --database=pgsql_owner --force
 ```
 
+The application must still answer 503 to everyone. If the new code is in a new directory, close it there too.
+
 This runs those of the six migrations `2026_12_26_000001` to `2026_12_26_000006` that have not run yet. Existing types
 of support start with `requires_eligibility` on. The fifth refuses to run if there are already assistance requests, so
 on a new installation run all six together. Where the first five are in use, only the sixth runs, and it keeps all data.
 
-Once there is any request, the sixth refuses to be rolled back, because that would delete the record of who edited it.
-A rollback of all six then stops there with nothing changed. Correct mistakes with a new migration instead.
+**Do not go back to older code after this**, not even without rolling back. It runs without an error, but does not record
+who edits, so those editors could approve. If it did run, close the application, install the new code and treat the
+[requests](#requests-from-before-the-sixth-migration) edited meanwhile as those from before.
 
-**3. Where the first five were already in use, look at the
-[requests from before](#requests-from-before-the-sixth-migration).**
+Once there is any request, the sixth refuses to be rolled back, because that would delete the record of who edited it.
+A rollback of all six then stops there with nothing changed. Correct mistakes with a new migration instead. On a database
+without requests, close the application before rolling back: each migration is rolled back on its own, so a request
+started in between is kept, but stops the rollback halfway.
+
+**3. Where the first five were already in use, deal with the
+[requests from before](#requests-from-before-the-sixth-migration)** while the application is still closed to everyone else.
 
 **4. Seed the permissions.** Only Organization Administrators receive them.
 
@@ -144,14 +155,15 @@ php artisan db:seed --class=PermissionSeeder --force
 **5. Assign the [new permissions](#permissions) to existing roles**, as for
 [Milestone 4](social-assessments.md#milestone-4-deployment-instructions). There is still no screen for this.
 
-**6. Publish a workflow for each organization.** Until then nothing can be submitted. Its approvers must be different
-people from those who write, edit or submit requests, and the last one different from those who record deliveries.
-
-**7. Restart the queue workers and PHP, so that no old code is left, and open the application.**
+**6. Open the application** on every web server, and restart the queue workers.
 
 ```bash
 php artisan up
 ```
+
+**7. Publish a workflow for each organization** that has none. Until then nothing can be submitted. Its approvers must be
+different people from those who write, edit or submit requests, and the last one different from those who record
+deliveries.
 
 **8. Verify.**
 
@@ -173,9 +185,12 @@ Who started and who submitted a request was always recorded, so the rule covers 
 before are not covered:
 
 - **Edits.** Who only edited a request was not recorded in the database, so they can still decide on it.
-- **Decisions.** What an author already decided in a round under review still counts, and others can finish the round.
+- **Decisions.** What an author already decided still counts: others can finish a round under review, and an approved
+  request can be delivered.
 
-Before opening the application again, list the open requests of each organization as the owner role:
+Deal with them after migrating and before opening the application, so that nobody finishes such a round meanwhile.
+
+**1. List the requests of each organization**, also of those that are not active, as the owner role:
 
 ```sql
 BEGIN;
@@ -183,20 +198,20 @@ SELECT set_config('app.current_tenant_id', '<organization ID>', true);
 
 SELECT r.id, r.request_number, r.status, r.created_at, EXISTS (
     SELECT 1 FROM approval_requests a JOIN approval_actions d ON d.approval_request_id = a.id
-    WHERE a.assistance_request_id = r.id AND a.status = 'in_progress' AND (d.actor_user_id = r.created_by_user_id
+    WHERE a.assistance_request_id = r.id AND a.status IN ('in_progress', 'approved') AND (d.actor_user_id = r.created_by_user_id
         OR EXISTS (SELECT 1 FROM assistance_request_revisions v
-            WHERE v.assistance_request_id = r.id AND v.submitted_by_user_id = d.actor_user_id))
+            WHERE v.assistance_request_id = r.id AND v.submitted_by_user_id = d.actor_user_id)
+        OR EXISTS (SELECT 1 FROM assistance_request_editors e
+            WHERE e.assistance_request_id = r.id AND e.user_id = d.actor_user_id))
 ) AS decided_by_author
-FROM assistance_requests r WHERE r.status IN ('draft', 'in_review', 'returned') ORDER BY r.created_at;
+FROM assistance_requests r WHERE r.status IN ('draft', 'in_review', 'returned', 'approved') ORDER BY r.created_at;
 
 ROLLBACK;
 ```
 
-**`decided_by_author` is true:** withdraw the request, or have the next approver return it, before anyone else approves.
-
-**Edits:** the security log, `storage/logs/security-*.log` on each web server, has an `assistance_request.updated` line
-for each edit, with the request as `entity_id` and the editor as `actor_id`. It is kept for 90 days. If it reaches back to
-`created_at` on every server, record each editor as the owner role:
+**2. Record the editors.** The security log, `storage/logs/security-*.log` on each web server, has an
+`assistance_request.updated` line for each edit, with the organization as `tenant_id`, the request as `entity_id` and the
+editor as `actor_id`. It is kept for 90 days. For each such line about a request in the list, as the owner role:
 
 ```sql
 BEGIN;
@@ -208,9 +223,33 @@ VALUES ('<organization ID>', '<entity_id>', '<actor_id>') ON CONFLICT DO NOTHING
 COMMIT;
 ```
 
-If one of these editors already decided in the present round, treat the request as decided by its author. If the log does
-not reach back far enough, withdraw the request and have others write it again. A request that was already approved is not
-reopened.
+**3. List the requests again.** `decided_by_author` now also covers these editors.
+
+**4. Let a few trusted people in** while the application stays closed to everyone else. Choose a long random secret, such as
+the output of `openssl rand -hex 32`, and on every web server:
+
+```bash
+php artisan down --secret='<secret>'
+```
+
+Whoever opens `/<secret>` at their organization's address can then use the application as usual, in that browser and with
+their own account and permissions. Treat the secret like a password. Opening the application ends it.
+
+**5. Deal with each request:**
+
+| Request | What to do |
+|---|---|
+| Not approved yet, and `decided_by_author` is true | Withdraw it, or have the approver of the present step return it |
+| Not approved yet, and the log does not reach back to `created_at` on every server | Withdraw it; others write it again |
+| `approved`, and `decided_by_author` is true | The organization decides. To stop what has not been delivered, close the request |
+| Any other | Nothing |
+
+Withdrawing needs `assistance_requests.submit`, and closing `assistance_allocations.manage`. A request that was returned
+starts again at the first step, where the rule now applies in full.
+
+Nobody can sign in to an organization that is not active, so its requests cannot move either. When it is to be used
+again, close the application first, with a new secret, then activate the organization, go through these steps for it, and
+only then open the application.
 
 ## Enforced by PostgreSQL
 
