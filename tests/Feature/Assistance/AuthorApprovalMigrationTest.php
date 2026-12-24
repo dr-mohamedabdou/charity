@@ -6,6 +6,7 @@ use App\Domain\Assistance\Services\AssistanceRequestService;
 use App\Domain\Identity\Models\User;
 use App\Domain\SocialAssessment\Services\AssistanceTypeService;
 use Closure;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -182,6 +183,35 @@ class AuthorApprovalMigrationTest extends AssistanceTestCase
             $this->assertStringContainsString('There are already assistance requests.', $rollback);
             $this->assertSame(1, $this->withDatabaseTenant($this->tenantA, fn () => DB::table('assistance_requests')->count()));
         } finally {
+            Artisan::call('migrate:fresh', ['--database' => 'pgsql_owner', '--force' => true]);
+        }
+    }
+
+    /** Locking a table only later, while it already holds others, could make a rollback and the application wait for each other. */
+    #[DataProvider('migrationsThatDeleteRecords')]
+    public function test_it_locks_everything_it_needs_at_once(string $migration): void
+    {
+        try {
+            $this->rollBackLaterThan($migration);
+            $owner = $this->owner();
+            // By number, because dropped tables have no name any more at the end.
+            $tables = $owner->table('pg_class')->whereRaw("relkind = 'r' and relnamespace = 'public'::regnamespace")->pluck('relname', 'oid');
+            $locked = fn () => $tables->only($owner->table('pg_locks')->whereRaw('pid = pg_backend_pid()')->whereNotNull('relation')
+                ->whereNotIn('mode', ['AccessShareLock', 'RowShareLock', 'RowExclusiveLock'])->pluck('relation'))->values()->sort()->values()->all();
+            $atOnce = null;
+            $owner->listen(function (QueryExecuted $query) use (&$atOnce, $locked, $owner) {
+                if ($atOnce === null && $query->connection === $owner && str_contains($query->sql, 'NOWAIT')) {
+                    $atOnce = [];
+                    $atOnce = $locked();
+                }
+            });
+
+            $owner->beginTransaction();
+            DB::usingConnection('pgsql_owner', fn () => (require database_path("migrations/{$migration}.php"))->down());
+            $this->assertContains('assistance_requests', $atOnce);
+            $this->assertSame($atOnce, $locked());
+        } finally {
+            $this->owner()->rollBack();
             Artisan::call('migrate:fresh', ['--database' => 'pgsql_owner', '--force' => true]);
         }
     }

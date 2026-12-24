@@ -122,6 +122,10 @@ or with an application that is open.
 By default, `php artisan down` closes only the directory in which it runs: it writes files to that directory's `storage`. A new
 release directory with its own `storage` is therefore **open** until it is closed itself.
 
+If several release directories or servers **share one `storage`**, they are also closed and opened together: one
+`php artisan down` closes all of them, and one `php artisan up` opens all of them, **also the old directories**. Still follow
+every step. Before opening, step 6 has one more check for this.
+
 To check that an application is closed, open `/me` at an organization's address on each web server itself, not only through
 the load balancer. It must answer 503. Do not use `/up`: that only shows that the server runs, and stays 200.
 
@@ -143,7 +147,28 @@ Check that every web server answers 503. Wait until running requests have ended,
 2. Only now switch every web server to the new directory, if there is one, and restart PHP everywhere so that no old code is
    left. Do not open the old directory again, and do not start its queue workers.
 3. Check again that every web server answers 503. If one does not, take it out of use and close it before going on.
-4. Once, from the new code, and only when no server runs old code any more, migrate as the owner role:
+4. Unless the database is still empty, back it up now, while nobody can change anything. Do this as a PostgreSQL
+   administrator whom row-level security does not bind, such as a superuser, in a directory that only administrators can read:
+
+   ```bash
+   (umask 077; pg_dump --format=custom --file=before-update.dump <database>)
+   ```
+
+   The owner role cannot do this: row-level security also binds it, so `pg_dump` ends with an error. Do not follow its hint to
+   turn that off with `NO FORCE ROW LEVEL SECURITY`; tenant isolation depends on it.
+
+   Then check that the backup can be used, by restoring it into a separate database on the same server or on another one
+   that has the roles `charity_owner` and `charity_app`. Both commands must end without an error:
+
+   ```bash
+   createdb backup_check
+   pg_restore --exit-on-error --dbname=backup_check before-update.dump
+   ```
+
+   Delete that database afterwards (`dropdb backup_check`). **Do not go on without a backup that was restored successfully.**
+   It holds the personal data of all organizations, so keep it as protected as the database itself, away from this
+   server, and only as long as it is needed.
+5. Once, from the new code, and only when no server runs old code any more, migrate as the owner role:
 
    ```bash
    php artisan migrate --database=pgsql_owner --force
@@ -179,7 +204,11 @@ php artisan db:seed --class=PermissionSeeder --force
 [Milestone 4](social-assessments.md#milestone-4-deployment-instructions). There is still no screen for this.
 
 **6. Open the application**, but only when `php artisan migrate:status --database=pgsql_owner` shows all six as `Ran` and step 3
-is finished. In the directory with the new code, on every web and queue server, and then start the queue workers there:
+is finished. Where the `storage` is shared, first check again on every web and queue server that the web server, PHP and the
+queue workers use only the directory with the new code, because the old directories open as well. Stop whatever still uses an
+old one. This also applies to servers that are switched off or out of use at the moment.
+
+In the directory with the new code, on every web and queue server, and then start the queue workers there:
 
 ```bash
 php artisan up
@@ -294,8 +323,19 @@ earlier one:
 1. Before reversing, make sure that someone who may close requests is ready. Whoever may reverse deliveries
    (`assistance_distributions.reverse`) may not always close requests (`assistance_allocations.manage`).
 2. Reverse one delivery.
-3. Close the request at once, before anyone allocates or delivers. Check that its status is `closed`.
-4. The organization decides again about what was delivered. Whatever is still needed is written as a new request.
+3. Close the request at once, before anyone allocates or delivers.
+4. Check **both**: that its status is `closed`, and that no delivery was recorded after the reversal. Until the request is
+   closed, someone else can still deliver, and closing it does not undo that.
+   - *Its status is still `approved`:* it is open. Close it at once.
+   - *There is a new delivery:* it went out on the doubtful approval. If that was the last of what was approved, the request
+     is `completed` again and cannot be closed. Find out at once whether the support was really handed over. If not, the
+     delivery was recorded wrongly: reverse it, starting again at 1. If it was, leave the delivery as it is, because it shows
+     what happened, and tell the organization.
+5. The organization decides again about what was delivered, also after the reversal. Whatever is still needed is written as a
+   new request.
+
+To rule out such a delivery, close the application to everyone else first, as in step 5 of the
+[requests from before](#requests-from-before-the-sixth-migration), and open it again only after the check in step 4 above.
 
 If another delivery of the same request has to be reversed, now or later, start again at 1. That the request was closed
 before does not keep it closed.

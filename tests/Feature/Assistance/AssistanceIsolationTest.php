@@ -417,6 +417,38 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
         }));
     }
 
+    /** The application checks this too; here PostgreSQL has to refuse on its own. */
+    public function test_nothing_is_allocated_or_delivered_once_a_request_has_ended(): void
+    {
+        $request = $this->a['assistance_requests']['id'];
+        $write = fn (string $table, string $status) => $this->inTenantA(function () use ($table, $status, $request) {
+            if ($status === 'closed') {
+                DB::table('assistance_request_closures')->insert([...$this->a['assistance_request_closures'], 'id' => (string) Str::uuid()]);
+            }
+            $this->assertSame(1, DB::table('assistance_requests')->where('id', $request)->update(['status' => $status]));
+            $changes = $table === 'assistance_allocations' ? ['quantity' => 1] : [];
+
+            return DB::table($table)->insert([...$this->a[$table], 'id' => (string) Str::uuid(), 'client_reference' => Str::uuid(), ...$changes]);
+        });
+
+        foreach (['assistance_allocations', 'assistance_distributions'] as $table) {
+            foreach (['completed', 'closed'] as $status) {
+                try {
+                    $write($table, $status)();
+                } catch (QueryException $e) {
+                    $this->assertStringContainsString("\"{$table}_need_approval\"", $e->getMessage());
+
+                    continue;
+                }
+
+                $this->fail("{$table}: accepted for a request that is {$status}.");
+            }
+
+            // The same row is right as long as the request is approved.
+            $this->assertTrue($write($table, 'approved')());
+        }
+    }
+
     public function test_history_cannot_be_rewritten(): void
     {
         $privileges = fn (string $operation) => DB::table('information_schema.role_column_grants')->where('grantee', DB::getConfig('username'))->where('privilege_type', $operation)
