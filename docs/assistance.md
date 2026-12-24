@@ -439,8 +439,10 @@ the cause and run it again.
 
 **Everything since the backup is lost, for every organization**, not only what went wrong. That includes deliveries that were
 really handed over, and changes that protect people: users who were deactivated, permissions that were taken away and
-passwords that were changed come back as they were. The backup holds only the database, not the `.env` file, the
-security logs, or the roles `charity_owner` and `charity_app` with their passwords.
+passwords that were changed come back as they were. So does support that was stopped since: a request that was closed because
+its approval was in doubt is `approved` again, and a decision that a family is no longer eligible is gone. The backup holds
+only the database, not the `.env` file, the security logs, or the roles `charity_owner` and `charity_app` with their
+passwords.
 
 **A restore that ends without an error does not mean that the database is ready.** The application stays closed until step 7.
 
@@ -462,9 +464,16 @@ pg_restore --exit-on-error --dbname=charity_restored before-update.dump
 vacuumdb --analyze-only charity_restored
 ```
 
-Without the owner, later migrations fail with "permission denied for schema public". Without the second command, every role of
-the server may connect. If any command fails, delete `charity_restored`, correct the cause and start this step again. If the
-original has other settings of its own, such as a connection limit or `ALTER DATABASE ... SET`, set them again too.
+Run them one at a time, and go on only if there was no error. If any fails, delete `charity_restored`, correct the cause and
+start this step again. Without the owner, migrating later fails with "permission denied". Without the second command, every
+role of the server may connect.
+
+The backup does not hold the original's own settings either. If the original still exists, this shows them. A limit other than
+-1, and each line with a setting, have to be set again for `charity_restored` (`-` under `role` means all roles):
+
+```bash
+psql --dbname=postgres --command="SELECT datconnlimit, setrole::regrole AS role, setconfig FROM pg_database d LEFT JOIN pg_db_role_setting s ON s.setdatabase = d.oid WHERE datname = 'charity'"
+```
 
 On another server, first create the roles there with `database/setup/create-databases.sql`, using the passwords
 from the `.env` files.
@@ -483,6 +492,10 @@ WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace AND NOT (relrowsec
 SELECT has_schema_privilege('charity_owner', 'public', 'CREATE') AS owner_can_migrate,
     has_schema_privilege('charity_app', 'public', 'CREATE') AS app_can_create_tables;
 
+SELECT (SELECT count(*) FROM pg_policy) AS policies,
+    (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal) AS triggers,
+    (SELECT count(*) FROM pg_constraint WHERE contype = 'f' AND conparentid = 0) AS foreign_keys;
+
 SELECT id, name, status FROM tenants ORDER BY name;
 SELECT count(*) AS families, max(created_at) AS last_family FROM families;
 ```
@@ -492,14 +505,25 @@ SELECT count(*) AS families, max(created_at) AS last_family FROM families;
 - [ ] Both roles exist, and only `rolcanlogin` is true.
 - [ ] Exactly three tables are listed: `migrations`, `permissions` and `tenants`. Any other has lost its tenant isolation.
 - [ ] `owner_can_migrate` is true and `app_can_create_tables` is false.
+- [ ] There are as many policies, triggers and foreign keys as the backup holds. These three commands count them there, in the
+  same order. If one is missing, a protection is missing, although nothing else shows it.
+
+  ```bash
+  pg_restore --list before-update.dump | grep -c ' POLICY '
+  pg_restore --list before-update.dump | grep -c ' TRIGGER '
+  pg_restore --list before-update.dump | grep -c ' FK CONSTRAINT '
+  ```
+
 - [ ] The organizations are complete, and the number of families and the date of the last one fit the time of the backup.
 
 Then connect as the application's own role, with its password. The first command must return 0, although there are families:
-without an organization, none may be visible. The second must fail with "permission denied":
+without an organization, none may be visible. The second must fail with "permission denied for schema public". Use the address
+that the application uses instead of `127.0.0.1`, if it is another one. Without `--host`, many servers refuse the connection
+with "Peer authentication failed", which says nothing about the database:
 
 ```bash
-psql --username=charity_app --dbname=charity_restored --command='SELECT count(*) FROM families'
-psql --username=charity_app --dbname=charity_restored --command='CREATE TABLE restore_check (id int)'
+psql --host=127.0.0.1 --username=charity_app --dbname=charity_restored --command='SELECT count(*) FROM families'
+psql --host=127.0.0.1 --username=charity_app --dbname=charity_restored --command='CREATE TABLE restore_check (id int)'
 ```
 
 If anything differs, do not go on.
@@ -511,31 +535,79 @@ psql --dbname=postgres --single-transaction --command='ALTER DATABASE charity RE
 ```
 
 If it says that the database "is being accessed by other users", something still uses it. Find out what, for example in
-`pg_stat_activity`, and stop that first. Nothing was changed. On another server, rename only `charity_restored`, after dropping
-or renaming the empty `charity` there, and change `DB_HOST` on every server.
+`pg_stat_activity`, and stop that first. Nothing was changed.
+
+**If the restored database is on another PostgreSQL server**, do this instead of the command above. Until all of it is done,
+`migrate` and the application may still work in the **old** database:
+
+1. On the new PostgreSQL server, drop or rename the empty `charity`, and rename `charity_restored` to `charity`.
+2. On the old one, if it still runs, keep the application out: `REVOKE CONNECT ON DATABASE charity FROM charity_app`.
+3. Change `DB_HOST`, and `DB_PORT` if it differs, in the `.env` file of every web and queue server, and where migrations are
+   run. In each of these directories run `php artisan config:clear`, because a stored configuration ignores the `.env` file.
+   Then restart PHP and the queue workers. If you store the configuration, run `php artisan config:cache` again.
+4. In each of these directories, check that `php artisan db:show` names the new server.
 
 **5. Bring the database up to the code.** Use the new code, still closed, and go on with step 2.5 of the
-[instructions](#milestone-5-deployment-instructions): migrate, then steps 3 to 5 there. If the backup was made before the sixth
-migration, the [requests from before](#requests-from-before-the-sixth-migration) have to be dealt with again. In the log, leave
-out the lines from after the backup, because those edits are gone.
+[instructions](#milestone-5-deployment-instructions): migrate, then steps 3 to 5 there.
+
+**Always** list the [requests from before](#requests-from-before-the-sixth-migration) again and deal with them, also if the
+backup was made after the sixth migration: what was done about them since the backup is gone. Use the same first day of the log
+as the first time. When recording editors, leave out the lines from after the backup, because those edits are gone.
 
 Old code must not run on a migrated database. On a restored database that was not migrated it would run, but then authors can
 approve their own requests as before the update, and their edits are not recorded. So rather keep the application closed until
 the new code can be used.
 
 **6. Make up for what was lost**, before anyone else can use the application. The security logs since the backup show who did
-what and to which record, without reasons or quantities. `charity_before_restore` shows the rest, as far as it can be trusted.
-For each organization:
+what and to which record, without reasons or quantities. The old database, `charity_before_restore`, shows the rest, as far as
+it can be trusted; only an administrator can read it. Whatever has to be done in the application, do with a secret, as in step
+5 of the [requests from before](#requests-from-before-the-sixth-migration). Do not copy approvals or deliveries by SQL.
 
-- [ ] Repeat what took access away: users, roles, permissions, branches, passwords and inactive organizations.
-- [ ] List the deliveries recorded or reversed since the backup (`assistance_distribution.recorded` and `.reversed`). The
-  restored database does not know them, so **the same support could be handed out twice**. Tell the organization which requests
-  are concerned, and have it record them again, or stop those requests, before anyone delivers.
-- [ ] Tell it which requests, edits and decisions are gone. Request numbers given out since the backup are given out again,
-  so an old printout may name another request.
+Do this for each organization, **in this order**:
 
-Whatever has to be done in the application, do with a secret, as in step 5 of the
-[requests from before](#requests-from-before-the-sixth-migration). Do not copy approvals or deliveries by SQL.
+1. **Take access away again.** In the log: `user.deactivated`, `user.updated` (its `fields` show whether the password was
+   changed), `user.role_revoked`, `user.branch_revoked`, `user.organization_access_revoked`, `role.updated`,
+   `role.permissions_changed` and `role.deleted`. There is no screen for this. Someone who can run code on a server with the
+   installed application does it in the name of an administrator of that organization, with
+   the services in [Managing users and roles](authorization-model.md#managing-users-and-roles). For example, in
+   `php artisan tinker`:
+
+   ```php
+   app(\App\Domain\Tenancy\TenantDatabaseContext::class)->run('<organization ID>', function () {
+       $administrator = \App\Domain\Identity\Models\User::findOrFail('<administrator ID>');
+       $user = \App\Domain\Identity\Models\User::findOrFail('<user ID>');
+       app(\App\Domain\Identity\Services\UserService::class)->deactivate($administrator, $user);
+   });
+   ```
+
+   Whose password was changed gets a new one, not the old one. Organizations that were made inactive since are not in the log:
+   ask whoever does this, and make them inactive again when the rest is done.
+2. **Record the lost deliveries again.** In the log: `assistance_distribution.recorded` and `.reversed`. The restored database
+   does not know them, so **the same support could be handed out twice**.
+   - If the allocation is gone too, make it again first. A delivery cannot be dated before its allocation, so use today's date,
+     and put the real one in the notes.
+   - If the request is not `approved` in the restored database, or does not exist, the delivery cannot be recorded. Do not have
+     it approved just for that. Write down what was handed over, tell the organization, and make sure that nobody delivers it
+     again.
+   - If a delivery was reversed since, reverse it again, as in [After every reversal](#after-every-reversal).
+3. **Stop again what was stopped.** Only now, because nothing can be delivered on a closed request, or if the family is not
+   eligible. Until this is done, **support can go out that the organization had already stopped**:
+   - `assistance_request.closed` and `.withdrawn`: close or withdraw the request again.
+   - `assistance_request.step_decided` with the status `rejected` or `returned`: have someone who may decide do it again.
+   - `eligibility.decided`: look up the decision in the old database. Have each one recorded again by someone who may, above
+     all where someone is no longer eligible.
+   - `assistance_allocation.released`, `family.archived`, `beneficiary.archived`, and changes to types of support and approval
+     workflows: repeat them.
+4. **Compare**, as the administrator. Each line that differs is a request whose status is not the same, or that is gone. Repeat
+   what is missing, or explain it to the organization. If the databases are on different servers, run `psql` once on each:
+
+   ```bash
+   for d in charity_before_restore charity; do psql --dbname=$d --tuples-only --no-align --command='SELECT tenant_id, id, status FROM assistance_requests ORDER BY tenant_id, id' > requests-$d.txt; done
+   diff requests-charity_before_restore.txt requests-charity.txt
+   ```
+
+5. **Tell the organization** which requests, edits and decisions are gone. Request numbers given out since the backup are given
+   out again, so an old printout may name another request.
 
 **7. Check again, still closed, and only then open.** With the secret, go through step 8 of the
 [instructions](#milestone-5-deployment-instructions), in at least two organizations, and withdraw the test requests afterwards.
@@ -553,7 +625,7 @@ nothing more has to be looked up.
 | Exactly one subject; the branch is the subject's | Check constraints and triggers |
 | One undecided request per subject and type; one number per request | Unique indexes |
 | The eligibility decision is about the same subject and type | Composite foreign keys |
-| Submitted revisions, published workflows, decisions and deliveries never change | Restrictive policies and column privileges |
+| Submitted revisions, published workflows, decisions and deliveries never change. A decision's lowered quantities can still be added later | Restrictive policies and column privileges |
 | Rejected and withdrawn requests stay so | Restrictive policy |
 | Only the current step can be decided, once | Restrictive policy and unique constraint |
 | Nobody decides on a request that they are recorded as having started, edited or submitted, or twice in a round | Restrictive policy, check constraint, composite foreign keys, unique constraint |
@@ -568,10 +640,12 @@ nothing more has to be looked up.
 The four functions that keep totals run as the owner role, because the runtime role may not write totals. Their
 search path is fixed, they can only be called by their triggers, and row-level security binds them too.
 
-Checked by the application only, while the subject and the request are locked: that everyone who edits a request is
-recorded in `assistance_request_editors` (PostgreSQL does not know who an unrecorded editor is, and lets them decide),
-status transitions, that the workflow is the one for the type of support, the approver's role and branch, the order of steps when moving on, that an approved
-quantity matches what the approvers left, current eligibility, dates, recipients, and that types and subjects are active.
+Checked by the application only, while the subject and the request are locked: that everyone who edits a request is recorded
+in `assistance_request_editors` (PostgreSQL does not know who an unrecorded editor is, and lets them decide), status
+transitions, that the workflow is the one for the type of support, the approver's role and branch, the order of steps when
+moving on, that an approved quantity matches what the approvers left, that lowered quantities are saved only together with
+their decision (see the [requirements for go-live](implementation/pre-go-live-requirements.md)), current eligibility, dates,
+recipients, and that types and subjects are active.
 
 ## Routes
 
