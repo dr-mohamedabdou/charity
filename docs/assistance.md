@@ -455,10 +455,18 @@ Run the commands of steps 2 to 4 as a PostgreSQL administrator, as for the backu
 servers: they show what happened since the backup.
 
 **2. Restore into a new database**, never over the one in use. `pg_restore` as used here does not restore whom the database
-belongs to and who may connect to it, so set both first:
+belongs to, who may connect to it, and how it stores text. The first command shows how the original stored text:
 
 ```bash
-createdb --owner=charity_owner charity_restored
+pg_restore --create --schema-only --file=- before-update.dump | grep '^CREATE DATABASE'
+```
+
+Give `createdb` the same `ENCODING` and `LOCALE` that it shows. If you leave them out, the new database gets those of the
+server, and if they differ, long names in Arabic can be refused later, although the restore ends without an error. If
+`createdb` says that the locale does not exist, install it on that server first. For `UTF8` and `C.UTF-8`:
+
+```bash
+createdb --owner=charity_owner --template=template0 --encoding=UTF8 --locale=C.UTF-8 charity_restored
 psql --dbname=postgres --command='REVOKE ALL ON DATABASE charity_restored FROM PUBLIC' --command='GRANT CONNECT ON DATABASE charity_restored TO charity_app'
 pg_restore --exit-on-error --dbname=charity_restored before-update.dump
 vacuumdb --analyze-only charity_restored
@@ -481,7 +489,8 @@ from the `.env` files.
 **3. Check the restored database** in `psql --dbname=charity_restored`:
 
 ```sql
-SELECT pg_get_userbyid(datdba) AS owner, datconnlimit, datacl FROM pg_database WHERE datname = current_database();
+SELECT pg_get_userbyid(datdba) AS owner, datconnlimit, datacl, pg_encoding_to_char(encoding) AS encoding, datcollate, datctype
+FROM pg_database WHERE datname = current_database();
 
 SELECT rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolcanlogin FROM pg_roles
 WHERE rolname IN ('charity_owner', 'charity_app') ORDER BY rolname;
@@ -502,6 +511,8 @@ SELECT count(*) AS families, max(created_at) AS last_family FROM families;
 
 - [ ] The owner is `charity_owner`. `datconnlimit` is -1 or the limit you set. `datacl` names only `charity_owner` and
   `charity_app`, with only `c` for `charity_app`. No entry begins with `=`: that would let every role connect.
+- [ ] `encoding`, `datcollate` and `datctype` are those that the first command of step 2 shows. `LOCALE` stands for both of the
+  last two.
 - [ ] Both roles exist, and only `rolcanlogin` is true.
 - [ ] Exactly three tables are listed: `migrations`, `permissions` and `tenants`. Any other has lost its tenant isolation.
 - [ ] `owner_can_migrate` is true and `app_can_create_tables` is false.
@@ -540,19 +551,31 @@ If it says that the database "is being accessed by other users", something still
 **If the restored database is on another PostgreSQL server**, do this instead of the command above. Until all of it is done,
 `migrate` and the application may still work in the **old** database:
 
-1. On the new PostgreSQL server, drop or rename the empty `charity`, and rename `charity_restored` to `charity`.
-2. On the old one, if it still runs, keep the application out: `REVOKE CONNECT ON DATABASE charity FROM charity_app`.
+1. On the old PostgreSQL server, if it still runs, keep the application out. Use the command above without its middle part, so
+   that the old database gets the same name as in the other case:
+
+   ```bash
+   psql --dbname=postgres --single-transaction --command='ALTER DATABASE charity RENAME TO charity_before_restore' --command='REVOKE CONNECT ON DATABASE charity_before_restore FROM charity_app'
+   ```
+
+   If it says that the database "is being accessed by other users", a program is still connected and could go on writing there.
+   Find and stop it, as above, and repeat the command. `REVOKE` alone does not end connections that are already open.
+2. On the new one, drop or rename the empty `charity`, and rename `charity_restored` to `charity`.
 3. Change `DB_HOST`, and `DB_PORT` if it differs, in the `.env` file of every web and queue server, and where migrations are
    run. In each of these directories run `php artisan config:clear`, because a stored configuration ignores the `.env` file.
-   Then restart PHP and the queue workers. If you store the configuration, run `php artisan config:cache` again.
+   Then restart PHP. Leave the queue workers stopped until the application is opened. If you store the configuration, run
+   `php artisan config:cache` again.
 4. In each of these directories, check that `php artisan db:show` names the new server.
 
 **5. Bring the database up to the code.** Use the new code, still closed, and go on with step 2.5 of the
-[instructions](#milestone-5-deployment-instructions): migrate, then steps 3 to 5 there.
+[instructions](#milestone-5-deployment-instructions): migrate, then steps 4 and 5 there.
 
-**Always** list the [requests from before](#requests-from-before-the-sixth-migration) again and deal with them, also if the
-backup was made after the sixth migration: what was done about them since the backup is gone. Use the same first day of the log
-as the first time. When recording editors, leave out the lines from after the backup, because those edits are gone.
+**Always** do steps 1 to 4 of the [requests from before](#requests-from-before-the-sixth-migration) again, also if the backup
+was made after the sixth migration: what was done about them since the backup is gone. Use the same first day of the log as the
+first time. When recording editors, leave out the lines from after the backup, because those edits are gone. Keep the list.
+
+**Do not close, withdraw or return any of these requests yet.** Lost deliveries could then no longer be recorded. That follows
+in step 6, before the application is opened.
 
 Old code must not run on a migrated database. On a restored database that was not migrated it would run, but then authors can
 approve their own requests as before the update, and their edits are not recorded. So rather keep the application closed until
@@ -563,51 +586,129 @@ what and to which record, without reasons or quantities. The old database, `char
 it can be trusted; only an administrator can read it. Whatever has to be done in the application, do with a secret, as in step
 5 of the [requests from before](#requests-from-before-the-sixth-migration). Do not copy approvals or deliveries by SQL.
 
-Do this for each organization, **in this order**:
+Nothing in the application guides or checks this work. It was tried only with invented data, for one organization.
 
-1. **Take access away again.** In the log: `user.deactivated`, `user.updated` (its `fields` show whether the password was
-   changed), `user.role_revoked`, `user.branch_revoked`, `user.organization_access_revoked`, `role.updated`,
-   `role.permissions_changed` and `role.deleted`. There is no screen for this. Someone who can run code on a server with the
-   installed application does it in the name of an administrator of that organization, with
-   the services in [Managing users and roles](authorization-model.md#managing-users-and-roles). For example, in
-   `php artisan tinker`:
+Do the following for each organization, **in this order**.
 
-   ```php
-   app(\App\Domain\Tenancy\TenantDatabaseContext::class)->run('<organization ID>', function () {
-       $administrator = \App\Domain\Identity\Models\User::findOrFail('<administrator ID>');
-       $user = \App\Domain\Identity\Models\User::findOrFail('<user ID>');
-       app(\App\Domain\Identity\Services\UserService::class)->deactivate($administrator, $user);
-   });
-   ```
+*6.1 Take access away again.* In the log: `user.deactivated`, `user.updated` (its `fields` show whether the password or the
+email address was changed), `user.role_revoked`, `user.branch_revoked`, `user.organization_access_revoked`, `role.updated`,
+`role.permissions_changed` and `role.deleted`. **The last event about the same person and the same thing counts**: do not
+deactivate someone who was activated again later (`user.reactivated`). Look up the result in the old database. What was given
+since the backup (`user.created`, `user.role_assigned`, `user.branch_granted`, `user.organization_access_granted`) is gone too:
+give it again only if the organization confirms it.
 
-   Whose password was changed gets a new one, not the old one. Organizations that were made inactive since are not in the log:
-   ask whoever does this, and make them inactive again when the rest is done.
-2. **Record the lost deliveries again.** In the log: `assistance_distribution.recorded` and `.reversed`. The restored database
-   does not know them, so **the same support could be handed out twice**.
-   - If the allocation is gone too, make it again first. A delivery cannot be dated before its allocation, so use today's date,
-     and put the real one in the notes.
-   - If the request is not `approved` in the restored database, or does not exist, the delivery cannot be recorded. Do not have
-     it approved just for that. Write down what was handed over, tell the organization, and make sure that nobody delivers it
-     again.
-   - If a delivery was reversed since, reverse it again, as in [After every reversal](#after-every-reversal).
-3. **Stop again what was stopped.** Only now, because nothing can be delivered on a closed request, or if the family is not
-   eligible. Until this is done, **support can go out that the organization had already stopped**:
-   - `assistance_request.closed` and `.withdrawn`: close or withdraw the request again.
-   - `assistance_request.step_decided` with the status `rejected` or `returned`: have someone who may decide do it again.
-   - `eligibility.decided`: look up the decision in the old database. Have each one recorded again by someone who may, above
-     all where someone is no longer eligible.
-   - `assistance_allocation.released`, `family.archived`, `beneficiary.archived`, and changes to types of support and approval
-     workflows: repeat them.
-4. **Compare**, as the administrator. Each line that differs is a request whose status is not the same, or that is gone. Repeat
-   what is missing, or explain it to the organization. If the databases are on different servers, run `psql` once on each:
+There is no screen for this. Someone who can run code on a server with the installed application does it in the name of an
+administrator of that organization, with the services in
+[Managing users and roles](authorization-model.md#managing-users-and-roles). For example, in `php artisan tinker`:
 
-   ```bash
-   for d in charity_before_restore charity; do psql --dbname=$d --tuples-only --no-align --command='SELECT tenant_id, id, status FROM assistance_requests ORDER BY tenant_id, id' > requests-$d.txt; done
-   diff requests-charity_before_restore.txt requests-charity.txt
-   ```
+```php
+app(\App\Domain\Tenancy\TenantDatabaseContext::class)->run('<organization ID>', function () {
+    $administrator = \App\Domain\Identity\Models\User::findOrFail('<administrator ID>');
+    $user = \App\Domain\Identity\Models\User::findOrFail('<user ID>');
+    app(\App\Domain\Identity\Services\UserService::class)->deactivate($administrator, $user);
+});
+```
 
-5. **Tell the organization** which requests, edits and decisions are gone. Request numbers given out since the backup are given
-   out again, so an old printout may name another request.
+Whose password was changed gets a new one, not the old one. **Never type a password into `tinker`**: it keeps every line in a
+history file, in clear text. Let it make one up, which is then shown once and not kept there:
+
+```php
+app(\App\Domain\Tenancy\TenantDatabaseContext::class)->run('<organization ID>', function () {
+    $administrator = \App\Domain\Identity\Models\User::findOrFail('<administrator ID>');
+    $user = \App\Domain\Identity\Models\User::findOrFail('<user ID>');
+    $password = \Illuminate\Support\Str::password(24, symbols: false);
+    app(\App\Domain\Identity\Services\UserService::class)->update($administrator, $user, ['password' => $password]);
+
+    return $password;
+});
+```
+
+Clear the screen afterwards, and give the password to that person only. Organizations that were made inactive since are not in
+the log: ask whoever does this, and make them inactive again when the rest is done.
+
+*6.2 Repeat the work in the order of the log.* The restored database does not know the deliveries since the backup, so **the
+same support could be handed out twice**, and support that was stopped can go out again. Put the lines of all servers together,
+sorted by time, and go through those of the organization **from the oldest to the newest, one after another**. Do not sort them
+by kind: a delivery may need a decision, a restored family or a reversal that came before it, and is refused once its request
+is closed.
+
+| In the log | What to do |
+|---|---|
+| `assistance_distribution.recorded` | Record it again, with today's date and the real one in the notes, because a delivery cannot be dated before its allocation. An allocation made again has a new ID |
+| `assistance_distribution.reversed` | Reverse that delivery again. The request is then `approved`, also if it was `completed` or `closed` |
+| `assistance_allocation.created`, `.released` | Repeat it, also a release that only made room for another allocation |
+| `eligibility.decided` | Have it recorded again by someone who may, whether for or against the family, with the dates of the old decision |
+| `family.moved`, `.archived`, `.restored`, `beneficiary.moved`, `.archived`, `.restored` | Repeat it. After a lost move, the staff of the old branch can reach the family again |
+| `family_membership.started`, `.ended`, `.transferred`, `family.head_changed` | Repeat it. Without an ended membership, archiving is refused |
+| `assistance_request.closed`, `.withdrawn` | Close or withdraw the request again |
+| `assistance_request.step_decided` | Have someone who may decide do it again, if they still decide so. **Never** repeat an approval of a request in the list of step 5 with one or both columns true |
+| `assistance_request.updated`, `.submitted` | The old content is in the old database. Someone who writes requests enters it again, before it is submitted again |
+| `assistance_type.updated`, `approval_workflow.published`, and other changes to them | Repeat it |
+
+Look up what the log does not say, such as quantities, recipients and reasons, in the old database with the `entity_id`.
+Sometimes a line cannot be repeated:
+
+- **The request does not exist**, because it was made after the backup: all its lines are lost. If something was delivered on
+  it, write down what, tell the organization, and make sure that nobody delivers it again on a new request.
+- **The request has not been approved again**, or the application refuses a delivery for another reason, although all earlier
+  lines were repeated: do the same. Do not have a request approved just to record a delivery.
+- Someone who did it then may no longer do it: another person who may does it now.
+
+*6.3 Deal with the doubtful requests.* Only now do step 6 of the
+[requests from before](#requests-from-before-the-sixth-migration) for the list of step 5. Look at the present status first,
+because repeating the work may have changed it.
+
+*6.4 Compare* the old and the restored database, as the administrator. Save this as `compare.sql`:
+
+```sql
+SELECT line FROM (
+    SELECT concat_ws('|', 'organization', id, status) AS line FROM tenants
+    UNION ALL SELECT concat_ws('|', 'request', tenant_id, id, status) FROM assistance_requests
+    UNION ALL SELECT concat_ws('|', 'support', i.tenant_id, i.assistance_request_id, i.request_item_id,
+        'approved ' || i.approved_quantity, 'delivered ' || coalesce(sum(a.delivered_quantity), 0.00),
+        'open ' || coalesce(sum(a.quantity - a.delivered_quantity - a.released_quantity), 0.00))
+        FROM assistance_approved_items i LEFT JOIN assistance_allocations a ON a.approved_item_id = i.id GROUP BY i.id
+    UNION ALL SELECT * FROM (SELECT DISTINCT ON (tenant_id, assistance_type_id, family_id, beneficiary_id)
+        concat_ws('|', 'eligibility', tenant_id, assistance_type_id, coalesce(family_id, beneficiary_id), status, effective_from, expires_at)
+        FROM eligibility_history ORDER BY tenant_id, assistance_type_id, family_id, beneficiary_id, decision_number DESC) e
+    UNION ALL SELECT concat_ws('|', 'family', tenant_id, id, status, branch_id) FROM families
+    UNION ALL SELECT concat_ws('|', 'beneficiary', tenant_id, id, status, branch_id) FROM beneficiaries
+    UNION ALL SELECT concat_ws('|', 'member', tenant_id, family_id, beneficiary_id) FROM family_members WHERE ended_at IS NULL
+    UNION ALL SELECT concat_ws('|', 'type', tenant_id, id, is_active, requires_eligibility) FROM assistance_types
+    UNION ALL SELECT concat_ws('|', 'workflow', w.tenant_id, w.id, w.assistance_type_id, w.is_active, (SELECT string_agg(s.role_id::text, ',' ORDER BY s.step_order)
+        FROM approval_workflow_steps s WHERE s.workflow_version_id = (SELECT v.id FROM approval_workflow_versions v
+            WHERE v.approval_workflow_id = w.id AND v.published_at IS NOT NULL ORDER BY v.version DESC LIMIT 1))) FROM approval_workflows w
+    UNION ALL SELECT concat_ws('|', 'user', tenant_id, id, email, is_active, organization_wide_access) FROM users
+    UNION ALL SELECT concat_ws('|', 'user role', tenant_id, user_id, role_id) FROM user_roles
+    UNION ALL SELECT concat_ws('|', 'user branch', tenant_id, user_id, branch_id) FROM user_branch_access
+    UNION ALL SELECT concat_ws('|', 'role', tenant_id, id, is_active) FROM roles
+    UNION ALL SELECT concat_ws('|', 'role permission', tenant_id, role_id, permission_id) FROM role_permissions
+) AS present ORDER BY line COLLATE "C";
+```
+
+On two PostgreSQL servers, run the first command on the old one:
+
+```bash
+umask 077
+psql --dbname=charity_before_restore --set=ON_ERROR_STOP=1 --tuples-only --no-align --file=compare.sql > before.txt
+psql --dbname=charity --set=ON_ERROR_STOP=1 --tuples-only --no-align --file=compare.sql > now.txt
+diff before.txt now.txt
+```
+
+Neither `psql` may show an error. In each line, the organization comes second. **Every line that differs must be repeated or
+explained**: lines with `<` stood only in the old database, lines with `>` only in the restored one. What you closed or withdrew in 6.3 differs
+too. `support` shows how much
+of each item was delivered and is still allocated. If less was delivered now than before, a delivery is missing and can go out
+twice.
+
+This comparison also works where the log is incomplete, but **no difference does not mean that nothing is missing**. It does
+not show passwords, who received something and when, how often the same amount was delivered and reversed, the content of
+requests, contacts, assessments, classifications, names, or lines that were wrong in the old database already. If the old
+database cannot be read, there is no comparison: only the logs are left, and the organizations have to check their own records
+of deliveries.
+
+*6.5 Tell the organization* which requests, edits and decisions are gone, and which lines were left as explained. Request
+numbers given out since the backup are given out again, so an old printout may name another request.
 
 **7. Check again, still closed, and only then open.** With the secret, go through step 8 of the
 [instructions](#milestone-5-deployment-instructions), in at least two organizations, and withdraw the test requests afterwards.
@@ -615,7 +716,7 @@ Open the application with step 6 there only when everything in steps 3, 5 and 6 
 the platform agrees. Then tell all organizations from which time their work is missing.
 
 `charity_before_restore` and the backup hold the personal data of all organizations. Keep them protected, and delete them once
-nothing more has to be looked up.
+nothing more has to be looked up. The same goes for the copies of the logs, `before.txt` and `now.txt`.
 
 ## Enforced by PostgreSQL
 

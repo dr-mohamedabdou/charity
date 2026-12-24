@@ -86,7 +86,9 @@ role with direct SQL, and existing data are kept:
 - The approved quantity of each item is what the decisions of that round left of it.
 - The content or priority of a request changes only if the change names who makes it, and that person started the request or is
   recorded in `assistance_request_editors`. Today PostgreSQL is not told who edits, so the application has to change for this
-  too.
+  too. One exception: when a request is returned, the application copies its content into a new revision. That copy may be made
+  without this, but only together with the decision to return it, in the same transaction, and only if it is the same content.
+  Whoever returned the request does not become an editor by that, and may still decide on it in the next round.
 - A completed or closed request becomes approved again only together with the reversal of one of its deliveries, and changes
   to no other status.
 - An approved request becomes only `completed`, once everything approved was delivered, or `closed`, with its closing record.
@@ -97,10 +99,12 @@ role with direct SQL, and existing data are kept:
 - [ ] For each condition, a test that tries to break it with direct SQL as `charity_app`, not as the owner role or a superuser,
   and is refused by PostgreSQL. For the workflow: a request that needs two steps, with a one-step workflow of another type. For
   the status: every pair of statuses that is not allowed. For lowered quantities: a decision taken in an earlier transaction.
-  For edits: a change that names nobody, or someone who is not recorded.
+  For edits: a change that names nobody, or someone who is not recorded, and a copy on return with other content or without the
+  decision.
 - [ ] Each of these tests fails when its protection is removed.
-- [ ] The application's own ways still work: submitting, deciding, returning, delivering, reversing and closing, also when two
-  people act at once, a workflow is replaced while a request is under review, or a family moves to another branch meanwhile.
+- [ ] The application's own ways still work: submitting, deciding, returning, delivering, reversing and closing, a return by
+  someone who then decides in the next round, also when two people act at once, a workflow is replaced while a request is under
+  review, or a family moves to another branch meanwhile.
 - [ ] The migration was tried on data that already contradict the conditions. It neither deletes nor silently corrects them, and
   each organization gets a list of such requests to decide on.
 - [ ] Someone who did not write the change has reviewed it.
