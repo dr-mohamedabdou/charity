@@ -114,6 +114,9 @@ server.
 Before real organizations use the application, the [requirements for go-live](implementation/pre-go-live-requirements.md)
 must also be met.
 
+Closing the application [closes it for every organization](#closing-the-application-closes-it-for-every-organization), so agree
+on the time with all of them first.
+
 The sixth migration and its code must start together: edits by old code are not recorded, so those editors could approve,
 and new code fails without the migration. So the application stays closed from step 1 to step 6. **With several servers,
 finish each step on all of them before starting the next**, and let no server start or return to use meanwhile with old code
@@ -164,6 +167,10 @@ Check that every web server answers 503. Wait until running requests have ended,
    createdb backup_check
    pg_restore --exit-on-error --dbname=backup_check before-update.dump
    ```
+
+   This shows only that the file can be read completely. It does not make `backup_check` a database that the application
+   can use: for that, see [Going back to a backup](#going-back-to-a-backup). Practise that whole section once before the
+   first real use, also to learn how long it takes.
 
    Delete that database afterwards (`dropdb backup_check`). **Do not go on without a backup that was restored successfully.**
    It holds the personal data of all organizations, so keep it as protected as the database itself, away from this
@@ -231,6 +238,41 @@ deliveries.
 SELECT relname, relrowsecurity AND relforcerowsecurity AS isolated FROM pg_class
 WHERE relkind = 'r' AND (relname LIKE 'approval\_%' OR relname LIKE 'assistance\_%') AND relname <> 'assistance_types';
 ```
+
+### Closing the application closes it for every organization
+
+`php artisan down` knows nothing of organizations. All organizations served by the same installation, on all its servers, are
+closed and opened together. **There is no way to close the application for one organization only.** Making an organization
+inactive is no substitute: then nobody can sign in to it, so nobody can reverse a delivery or close a request there either.
+
+While it is closed, in every organization:
+
+- Everyone without the secret gets 503, also people who are already signed in. They cannot look anything up, approve, or
+  record what they hand over. What they send is refused and not kept, so they have to enter it again later.
+- The secret works at every organization's address. Whoever has it can do everything there that their own account may do,
+  also deliver. So give it only to the people who are needed.
+- The database stays open to whoever connects to it directly, and to `php artisan` commands.
+
+**Reversing a delivery without closing the application** is the usual way. Agree beforehand who reverses and who closes the
+request, and ask the others in that organization who may allocate or deliver to wait until they hear from you. This is only
+an agreement: nothing enforces it, so the check in step 4 of [After every reversal](#after-every-reversal) is always needed.
+
+**Reversing with the application closed** rules out a delivery by anyone without the secret. Do it only if the risk justifies
+stopping every organization:
+
+1. Collect the reversals that are due, also those of other organizations, and tell **all** organizations when the application
+   will be closed and for how long. They should record urgent deliveries before then.
+2. Close it with a new secret, as in step 5 of the [requests from before](#requests-from-before-the-sixth-migration), on every
+   web server. Check that `/me` answers 503 on each, and wait until running requests have ended.
+3. Give the secret only to those who reverse and close, and do steps 1 to 4 of [After every reversal](#after-every-reversal)
+   for each reversal, one after another. Step 5 there can wait until the application is open.
+4. Before opening, check once more that every request concerned is `closed` and has no new delivery. One that is still
+   `approved` can be delivered as soon as the application opens.
+5. Run `php artisan up` on every web server. This opens the application for every organization. Tell them, and check that
+   `/me` no longer answers 503.
+
+If a request cannot be closed, decide whether to keep all organizations waiting. If the application is opened meanwhile, that
+request can be delivered: tell its organization first.
 
 ### Requests from before the sixth migration
 
@@ -334,8 +376,9 @@ earlier one:
 5. The organization decides again about what was delivered, also after the reversal. Whatever is still needed is written as a
    new request.
 
-To rule out such a delivery, close the application to everyone else first, as in step 5 of the
-[requests from before](#requests-from-before-the-sixth-migration), and open it again only after the check in step 4 above.
+Only closing the application to everyone else first rules out such a delivery, but that stops the work of **all
+organizations**, and only whoever operates the servers can do it. See
+[Closing the application](#closing-the-application-closes-it-for-every-organization) before choosing this.
 
 If another delivery of the same request has to be reversed, now or later, start again at 1. That the request was closed
 before does not keep it closed.
@@ -346,7 +389,8 @@ Withdrawing needs `assistance_requests.submit`, and closing `assistance_allocati
 starts again at the first step, where the rule now applies in full.
 
 Nobody can sign in to an organization that is not active, so its requests cannot move either. Still record its editors now,
-because the log will be gone later. When it is to be used again, close the application first, with a new secret, then
+because the log will be gone later. When it is to be used again, close the application first, with a new secret
+([this affects every organization](#closing-the-application-closes-it-for-every-organization)), then
 activate the organization, deal with the requests in the list that you kept, and only then open the application.
 
 ### If a rollback stopped halfway
@@ -388,6 +432,119 @@ COMMIT;
 
 Now run `migrate` again to have everything installed, or continue the rollback.
 
+### Going back to a backup
+
+Only if data were lost or damaged. If a migration failed, that alone is no reason: it left the data as they were, so correct
+the cause and run it again.
+
+**Everything since the backup is lost, for every organization**, not only what went wrong. That includes deliveries that were
+really handed over, and changes that protect people: users who were deactivated, permissions that were taken away and
+passwords that were changed come back as they were. The backup holds only the database, not the `.env` file, the
+security logs, or the roles `charity_owner` and `charity_app` with their passwords.
+
+**A restore that ends without an error does not mean that the database is ready.** The application stays closed until step 7.
+
+Run the commands of steps 2 to 4 as a PostgreSQL administrator, as for the backup. The example goes back to
+`before-update.dump`, and the application's database is called `charity`.
+
+**1. Close the application** on every web and queue server, as in step 1 of the
+[instructions](#milestone-5-deployment-instructions), and check that each answers 503. This affects
+[every organization](#closing-the-application-closes-it-for-every-organization). Note the time. Copy the security logs of all
+servers: they show what happened since the backup.
+
+**2. Restore into a new database**, never over the one in use. `pg_restore` as used here does not restore whom the database
+belongs to and who may connect to it, so set both first:
+
+```bash
+createdb --owner=charity_owner charity_restored
+psql --dbname=postgres --command='REVOKE ALL ON DATABASE charity_restored FROM PUBLIC' --command='GRANT CONNECT ON DATABASE charity_restored TO charity_app'
+pg_restore --exit-on-error --dbname=charity_restored before-update.dump
+vacuumdb --analyze-only charity_restored
+```
+
+Without the owner, later migrations fail with "permission denied for schema public". Without the second command, every role of
+the server may connect. If any command fails, delete `charity_restored`, correct the cause and start this step again. If the
+original has other settings of its own, such as a connection limit or `ALTER DATABASE ... SET`, set them again too.
+
+On another server, first create the roles there with `database/setup/create-databases.sql`, using the passwords
+from the `.env` files.
+
+**3. Check the restored database** in `psql --dbname=charity_restored`:
+
+```sql
+SELECT pg_get_userbyid(datdba) AS owner, datconnlimit, datacl FROM pg_database WHERE datname = current_database();
+
+SELECT rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolcanlogin FROM pg_roles
+WHERE rolname IN ('charity_owner', 'charity_app') ORDER BY rolname;
+
+SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class
+WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace AND NOT (relrowsecurity AND relforcerowsecurity) ORDER BY relname;
+
+SELECT has_schema_privilege('charity_owner', 'public', 'CREATE') AS owner_can_migrate,
+    has_schema_privilege('charity_app', 'public', 'CREATE') AS app_can_create_tables;
+
+SELECT id, name, status FROM tenants ORDER BY name;
+SELECT count(*) AS families, max(created_at) AS last_family FROM families;
+```
+
+- [ ] The owner is `charity_owner`. `datconnlimit` is -1 or the limit you set. `datacl` names only `charity_owner` and
+  `charity_app`, with only `c` for `charity_app`. No entry begins with `=`: that would let every role connect.
+- [ ] Both roles exist, and only `rolcanlogin` is true.
+- [ ] Exactly three tables are listed: `migrations`, `permissions` and `tenants`. Any other has lost its tenant isolation.
+- [ ] `owner_can_migrate` is true and `app_can_create_tables` is false.
+- [ ] The organizations are complete, and the number of families and the date of the last one fit the time of the backup.
+
+Then connect as the application's own role, with its password. The first command must return 0, although there are families:
+without an organization, none may be visible. The second must fail with "permission denied":
+
+```bash
+psql --username=charity_app --dbname=charity_restored --command='SELECT count(*) FROM families'
+psql --username=charity_app --dbname=charity_restored --command='CREATE TABLE restore_check (id int)'
+```
+
+If anything differs, do not go on.
+
+**4. Exchange the databases**, keeping the old one:
+
+```bash
+psql --dbname=postgres --single-transaction --command='ALTER DATABASE charity RENAME TO charity_before_restore' --command='ALTER DATABASE charity_restored RENAME TO charity' --command='REVOKE CONNECT ON DATABASE charity_before_restore FROM charity_app'
+```
+
+If it says that the database "is being accessed by other users", something still uses it. Find out what, for example in
+`pg_stat_activity`, and stop that first. Nothing was changed. On another server, rename only `charity_restored`, after dropping
+or renaming the empty `charity` there, and change `DB_HOST` on every server.
+
+**5. Bring the database up to the code.** Use the new code, still closed, and go on with step 2.5 of the
+[instructions](#milestone-5-deployment-instructions): migrate, then steps 3 to 5 there. If the backup was made before the sixth
+migration, the [requests from before](#requests-from-before-the-sixth-migration) have to be dealt with again. In the log, leave
+out the lines from after the backup, because those edits are gone.
+
+Old code must not run on a migrated database. On a restored database that was not migrated it would run, but then authors can
+approve their own requests as before the update, and their edits are not recorded. So rather keep the application closed until
+the new code can be used.
+
+**6. Make up for what was lost**, before anyone else can use the application. The security logs since the backup show who did
+what and to which record, without reasons or quantities. `charity_before_restore` shows the rest, as far as it can be trusted.
+For each organization:
+
+- [ ] Repeat what took access away: users, roles, permissions, branches, passwords and inactive organizations.
+- [ ] List the deliveries recorded or reversed since the backup (`assistance_distribution.recorded` and `.reversed`). The
+  restored database does not know them, so **the same support could be handed out twice**. Tell the organization which requests
+  are concerned, and have it record them again, or stop those requests, before anyone delivers.
+- [ ] Tell it which requests, edits and decisions are gone. Request numbers given out since the backup are given out again,
+  so an old printout may name another request.
+
+Whatever has to be done in the application, do with a secret, as in step 5 of the
+[requests from before](#requests-from-before-the-sixth-migration). Do not copy approvals or deliveries by SQL.
+
+**7. Check again, still closed, and only then open.** With the secret, go through step 8 of the
+[instructions](#milestone-5-deployment-instructions), in at least two organizations, and withdraw the test requests afterwards.
+Open the application with step 6 there only when everything in steps 3, 5 and 6 above is done, and whoever is responsible for
+the platform agrees. Then tell all organizations from which time their work is missing.
+
+`charity_before_restore` and the backup hold the personal data of all organizations. Keep them protected, and delete them once
+nothing more has to be looked up.
+
 ## Enforced by PostgreSQL
 
 | Rule | How |
@@ -413,8 +570,8 @@ search path is fixed, they can only be called by their triggers, and row-level s
 
 Checked by the application only, while the subject and the request are locked: that everyone who edits a request is
 recorded in `assistance_request_editors` (PostgreSQL does not know who an unrecorded editor is, and lets them decide),
-status transitions, the approver's role and branch, the order of steps when moving on, that an approved quantity matches what the approvers left, current
-eligibility, dates, recipients, and that types and subjects are active.
+status transitions, that the workflow is the one for the type of support, the approver's role and branch, the order of steps when moving on, that an approved
+quantity matches what the approvers left, current eligibility, dates, recipients, and that types and subjects are active.
 
 ## Routes
 
