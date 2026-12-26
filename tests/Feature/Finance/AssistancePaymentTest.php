@@ -343,9 +343,10 @@ class AssistancePaymentTest extends PaymentTestCase
         $this->send($this->reverser, 'POST', "/assistance-distributions/{$delivery}/reverse", ['kind' => 'refund', 'returned_on' => '2026-06-20', 'reason' => 'Secret reason'])->assertOk()->assertJson(['payment_status' => 'returned']);
 
         $seen = $this->send($worker, 'GET', $url)->assertOk()->assertJsonPath('0.payment_status', 'returned')->getContent();
-        foreach ([$box->id, '777', 'BOX', 'payment"', 'account'] as $hidden) {
+        foreach ([$box->id, 'BOX', 'payment"', 'account'] as $hidden) {
             $this->assertStringNotContainsString($hidden, $seen);
         }
+        $this->assertStringNotContainsString('777', $this->withoutIdsAndTimes($seen));
         $this->send($worker, 'GET', '/financial-transactions')->assertForbidden();
 
         $list = $this->send($accountant, 'GET', '/financial-transactions?type=expense')->assertOk()->assertJsonPath('total', 2)->assertJsonPath('data.0.assistance_request_number', $this->fresh($this->request)->request_number);

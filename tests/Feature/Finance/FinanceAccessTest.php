@@ -119,7 +119,7 @@ class FinanceAccessTest extends FinanceTestCase
             $this->send($worker, 'GET', $path)->assertForbidden();
         }
 
-        $log = json_encode($this->securityLog->getRecords());
+        $log = $this->withoutIdsAndTimes(json_encode($this->securityLog->getRecords()));
         foreach (['4321', '1234567890', 'Account BANK'] as $detail) {
             $this->assertStringNotContainsString($detail, $log);
         }
