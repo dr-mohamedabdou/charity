@@ -327,6 +327,118 @@ number series. Closing takes only its own lock, waits for postings that have beg
 processes that two payments cannot spend the same money, opposite transfers do not block each other, and one draft,
 submission or reversal is not saved or posted twice.
 
+## After going back to a backup
+
+This adds to [Going back to a backup](assistance.md#going-back-to-a-backup) for organizations that used finance at the time of the backup or
+since. Accounts, transactions, payments and closings since then are gone, although **the money really moved**. Follow
+the steps there, and add what follows. The application stays closed.
+
+Nothing in the application guides or checks this work. It was tried only with invented data, for one organization. That is no
+substitute for practising a restore.
+
+**Access (6.1).** Also repeat `financial_account.assigned` and `.unassigned`, so that nobody gets back an account that was taken
+from them. The line names the account and the person; whether they were its custodian is in the old database. An account that is
+itself lost is made again in 6.2; assign its people then.
+
+**The work (6.2).** Keep to the order of the log, together with the lines about assistance. Look up in the old database what the log
+leaves out. What is made again has a new ID, so note which one belongs to the old ID.
+
+| In the log | What to do |
+|---|---|
+| `financial_account.created`, `financial_category.created` | Make it again **with the same code**, and an account with the same type and branch, which cannot be changed later |
+| `financial_account.changed`, `.deactivated`, `.reactivated`, `financial_category.updated` | Repeat it |
+| `financial_setup.completed` | Set up again with the old `starts_on` and the same two categories, at this place in the log |
+| `financial_transaction.recorded`, `.updated`, `.reversal_recorded` | Nothing yet: wait for `posted` |
+| `financial_transaction.posted` | If its row in the old database has an `assistance_distribution_id`, nothing: it comes with the delivery or its reversal. Otherwise [enter it again](#entering-a-transaction-again) and have it posted |
+| `financial_transaction.cancelled` | If the backup still has the draft, cancel it again. Otherwise nothing |
+| `financial_closing.closed`, `.reopened` | Repeat it with the old `closed_through`, at this place in the log. If a closing comes too early, what belongs in those days is refused. For this and the setup, confirm the number of drafts there are now |
+| `assistance_distribution.recorded` for money | Record it again with [the right date](#the-date-of-a-delivery) and the old account and method. Its payment is made at the same time |
+| `assistance_distribution.reversed` for money | Reverse it again with the old `reversal_kind`, `returned_on` and account |
+
+Drafts that nobody had posted are gone too. Tell the people who recorded them.
+
+### Entering a transaction again
+
+- Use the final content, the real date and **the old `client_reference`**. Then the same transaction cannot be entered twice.
+- **Whoever recorded it at first must not post it now**, except income. The application knows only the person who enters it this
+  time, so **nothing enforces this**. The first person is `recorded_by_user_id` in the old database.
+- A reversal names the original as it is now, with the old kind, and for a refund the old date and account.
+- Post a new opening balance and the reversal of the wrong one together again.
+- If the backup still has the draft, compare it with the old database and have it posted. If it was edited since, whoever recorded
+  it edits it again. If they cannot, cancel it and enter it with a new `client_reference`.
+
+### The date of a delivery
+
+The payment has the date of the delivery. So for money, **use the real date wherever the application accepts it**, also for a
+delivery from before the setup. It does if the allocation is in the backup.
+
+If the allocation had to be made again, a date before today is refused:
+
+- **Made on or after the start of finance:** use today's date and write the real one in the notes. If it was a
+  refund later, that needs today's date as well. Keep a list of these deliveries: they count in the wrong month, and differ from
+  the bank statement and cash book.
+- **Made before the start of finance: do not enter it.** With today's date it would be paid from money that the opening balance
+  already leaves out. Entered before the setup, it would even prevent the old start. Treat it like a delivery that the application refuses:
+  close the request after its last line, and note it for the list of step 5.
+
+### Money whose delivery cannot be recorded
+
+For example because its request was made after the backup. The guide says to write it down and to tell the organization. The
+account would still show money that is no longer there. So if it was handed out on or after the start of finance, also record **an
+expense** at this place in the log: the real amount, date, account and method, in an expense category made for this, such as
+"Assistance lost in a restore". Someone else posts it. Do not name the recipient in it.
+
+- The category for assistance is refused, because only deliveries use it. So **reports of assistance leave this money out**, although
+  the expenses contain it. Tell the organization, and have its accountant confirm this treatment.
+- If the delivery was reversed later, reverse this expense at that place in the log.
+- Goods and vouchers were not paid from an account. Record nothing for them.
+
+### Comparing the money
+
+After the comparison in 6.4, save this as `compare-finance.sql`. Run it on both databases in the same way as `compare.sql`, also with
+`umask 077`, writing to `finance-before.txt` and `finance-now.txt`, and compare the two with `diff`. If it ends with an error in the old
+database because a table or column does not exist, the migrations of finance never all ran there.
+
+```sql
+SELECT line FROM (
+    SELECT concat_ws('|', 'setup', s.tenant_id, s.starts_on, a.code, r.code) AS line FROM financial_setups s
+        JOIN financial_categories a ON a.id = s.assistance_category_id JOIN financial_categories r ON r.id = s.refund_category_id
+    UNION ALL SELECT concat_ws('|', 'closing', tenant_id, number, coalesce(closed_through::text, 'open')) FROM financial_closings
+    UNION ALL SELECT concat_ws('|', 'account', a.tenant_id, a.code, a.type, coalesce(a.branch_id::text, 'organization'),
+        CASE WHEN a.is_active THEN 'active' ELSE 'inactive' END, CASE WHEN a.allows_overdraft THEN 'overdraft' END, 'balance ' || (
+            SELECT coalesce(sum(CASE WHEN t.destination_account_id = a.id THEN t.amount ELSE -t.amount END), 0.00) FROM financial_transactions t
+            WHERE t.status = 'posted' AND a.id IN (t.source_account_id, t.destination_account_id))) FROM financial_accounts a
+    UNION ALL SELECT concat_ws('|', 'account user', s.tenant_id, a.code, s.user_id, CASE WHEN s.is_custodian THEN 'custodian' END)
+        FROM financial_account_assignments s JOIN financial_accounts a ON a.id = s.financial_account_id WHERE s.ended_at IS NULL
+    UNION ALL SELECT concat_ws('|', 'category', tenant_id, code, direction, CASE WHEN is_active THEN 'active' ELSE 'inactive' END) FROM financial_categories
+    UNION ALL SELECT concat_ws('|', CASE WHEN x.id IS NULL THEN 'transaction' ELSE 'payment' END, t.tenant_id,
+        coalesce(x.assistance_request_id, t.client_reference), t.type, t.status, t.transaction_date, t.amount,
+        'from ' || s.code, 'to ' || d.code, 'category ' || c.code, 'branch ' || t.branch_id, t.method,
+        t.reversal_kind || ' of ' || CASE WHEN x.id IS NULL THEN o.client_reference::text ELSE 'payment' END)
+        FROM financial_transactions t LEFT JOIN assistance_distributions x ON x.id = t.assistance_distribution_id
+        LEFT JOIN financial_accounts s ON s.id = t.source_account_id LEFT JOIN financial_accounts d ON d.id = t.destination_account_id
+        LEFT JOIN financial_categories c ON c.id = t.category_id LEFT JOIN financial_transactions o ON o.id = t.reverses_transaction_id
+        WHERE t.status <> 'cancelled'
+) AS present ORDER BY line COLLATE "C";
+```
+
+**Every line that differs must be repeated or explained.** `balance` is the first thing to look at: if it differs, a transaction is missing, too
+many or wrong. An equal balance is no proof, because two mistakes can cancel each other out. A payment with today's date differs, as does one
+of a request that was made again. An expense for money whose delivery cannot be recorded stands only in the restored database,
+and its lost payment only in the old one. The query does not show who recorded or posted something, names, descriptions or
+references.
+
+**Then compare with the real money**, also if there was no difference: count every cashbox, and look at the balance of every bank account
+and e-wallet, taking into account cheques and transfers still on their way. If the old database cannot be read, this and the
+organization's receipts are all there is. Look for the cause of a difference. Do not make it disappear with an invented
+income or expense.
+
+**Tell the organization (6.5)** as well which payments have today's date, which expenses replace a lost delivery, and which drafts are
+gone. Transaction numbers since the backup are given out again, so an old printout may name another transaction. Reports made since the backup have
+to be made again: a `closing_id` from that time no longer exists.
+
+`finance-before.txt` and `finance-now.txt` show all accounts and movements. Protect and delete them like the other copies.
+
 ## Milestone 6 Deployment Instructions
 
 Run the commands where the owner role's credentials are configured, not on a production web or queue server.

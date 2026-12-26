@@ -595,7 +595,9 @@ it can be trusted; only an administrator can read it. Whatever has to be done in
 
 Nothing in the application guides or checks this work. It was tried only with invented data, for one organization.
 
-Do the following for each organization, **in this order**.
+Do the following for each organization, **in this order**. If it uses finance, or set it up since the backup, payments,
+transfers and closings are lost too: add what
+[After going back to a backup](finance.md#after-going-back-to-a-backup) says to each of these steps.
 
 *6.1 Take access away again.* In the log: `user.deactivated`, `user.updated` (its `fields` show whether the password or the
 email address was changed), `user.role_revoked`, `user.branch_revoked`, `user.organization_access_revoked`, `role.updated`,
@@ -643,7 +645,7 @@ is closed.
 
 | In the log | What to do |
 |---|---|
-| `assistance_distribution.recorded` | Record it again, with today's date and the real one in the notes, because a delivery cannot be dated before its allocation. An allocation made again has a new ID |
+| `assistance_distribution.recorded` | Record it again, with today's date and the real one in the notes, because a delivery cannot be dated before its allocation. An allocation made again has a new ID. **For money of an organization that uses finance**, the date is that of the payment: use [the right one](finance.md#the-date-of-a-delivery) |
 | `assistance_distribution.reversed` | Reverse that delivery again. The request is then `approved`, also if it was `completed` or `closed` |
 | `assistance_allocation.created`, `.released` | Repeat it, also a release that only made room for another allocation |
 | `social_assessment.completed` | Have it made again by someone who may, before the decision on eligibility that needs it |
@@ -656,6 +658,7 @@ is closed.
 | `assistance_request.step_decided` | Have someone who may decide do it again, if they still decide so. If `lowered_items` is not 0, look up the lowered quantities in the old database, in `approval_action_items`. **Never** repeat an approval of a request in the list of step 5 with one or both columns true |
 | `assistance_request.updated`, `.submitted` | **First record the `actor_id` of the line as an editor**, as described below. The old content is in the old database. Someone who writes requests enters it again, before it is submitted again |
 | `assistance_type.updated`, `approval_workflow.published`, and other changes to them | Repeat it |
+| Lines that begin with `financial_` | See [finance](finance.md#after-going-back-to-a-backup) |
 | Any other line about data | Repeat it, or tell the organization that it is lost |
 
 **Whoever wrote, edited or submitted a request must not decide on it, also when somebody else enters it again.** The
@@ -773,6 +776,9 @@ not show passwords, who received something and when, how often the same amount w
 requests, contacts, assessments, classifications, names, who wrote a request that was written again as a new one, or lines that
 were wrong in the old database already. If the old database cannot be read, there is no comparison: only the logs are left, and
 the organizations have to check their own records of deliveries.
+
+It does not show accounts, payments or balances either. If the organization uses finance, compare those with
+[the query for finance](finance.md#comparing-the-money).
 
 **Then look for authors who have already decided.** Recording someone does not undo what they approved before, and afterwards
 the comparison shows no difference. So once everyone is recorded, always list the requests again with step 2 of the
