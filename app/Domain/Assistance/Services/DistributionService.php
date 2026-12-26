@@ -91,7 +91,7 @@ class DistributionService extends RequestService
 
             $setup = $kinds[0] === AssistanceRequestItem::MONEY ? $this->payments->setup() : null;
             $replaced = isset($data['replaces_distribution_id']) ? $this->lockReplaced($request, $setup, $data, $items) : null;
-            $isPaid = $setup !== null && $replaced === null && AssistancePaymentService::isPaidAtHandover($kinds[0], $data['delivery_method']);
+            $isPaid = $setup !== null && $replaced === null;
             $this->ensure($isPaid || $accountId === null, 'account_id', 'Nothing is paid from an account for this delivery.');
             $this->ensure(! $isPaid || $accountId !== null, 'account_id', 'Choose the account that pays.');
             $account = $isPaid ? $this->payments->payer($actor, $accountId, $data['delivery_method']) : null;

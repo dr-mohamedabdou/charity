@@ -145,7 +145,7 @@ class AccountService extends FinanceService
         return [
             'name' => ['sometimes', 'required', 'string', 'max:255'],
             'bank_name' => $type === AccountType::Bank ? ['nullable', 'string', 'max:255'] : ['prohibited'],
-            'account_number' => $type === AccountType::Cashbox ? ['prohibited'] : ['nullable', 'string', 'max:50'],
+            'account_number' => in_array($type, [AccountType::Cashbox, AccountType::Voucher], true) ? ['prohibited'] : ['nullable', 'string', 'max:50'],
             'allows_overdraft' => $type === AccountType::Bank ? ['sometimes', 'required', 'boolean'] : ['prohibited'],
         ];
     }

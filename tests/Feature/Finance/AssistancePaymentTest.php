@@ -63,13 +63,13 @@ class AssistancePaymentTest extends PaymentTestCase
         $this->assertSame(69970, $this->balance($box));
     }
 
-    public function test_goods_and_vouchers_are_not_paid(): void
+    public function test_goods_are_not_paid(): void
     {
         $this->setUpFinance();
         $box = $this->account('BOX', 1000);
-        foreach ([[$this->boxes->id, 'collection'], [$this->money->id, 'voucher']] as [$allocation, $method]) {
-            $this->assertInvalid('account_id', fn () => $this->deliver($this->request, [$allocation => 1], ['delivery_method' => $method, 'account_id' => $box->id]));
-            $this->assertSame('no_payment', $this->deliver($this->request, [$allocation => 1], ['delivery_method' => $method])->payment_status);
+        foreach (['collection', 'voucher'] as $method) {
+            $this->assertInvalid('account_id', fn () => $this->deliver($this->request, [$this->boxes->id => 1], ['delivery_method' => $method, 'account_id' => $box->id]));
+            $this->assertSame('no_payment', $this->deliver($this->request, [$this->boxes->id => 1], ['delivery_method' => $method])->payment_status);
         }
         $this->assertSame(100000, $this->balance($box));
     }
@@ -79,11 +79,21 @@ class AssistancePaymentTest extends PaymentTestCase
         $user = fn (string $name, array $permissions, array $branches = ['A1']) => $this->createUser($this->tenantA, "{$name}@a.test", $permissions, $branches);
         $deliverer = $user('deliverer', ['assistance_distributions.record']);
         $voucher = ['delivery_method' => 'voucher'];
-        $this->pay(1, [...$voucher, 'distributed_on' => '2026-06-17'], $deliverer);
+        $early = $this->pay(1, [...$voucher, 'distributed_on' => '2026-06-17'], $deliverer);
         $this->setUpFinance();
-        $this->assertForbidden(fn () => $this->pay(1, $voucher, $deliverer));
-        $this->assertForbidden(fn () => $this->pay(1, $voucher, $user('far', ['assistance_distributions.record', 'financial_transactions.record_expense'], ['A2'])));
-        $this->assertSame('no_payment', $this->pay(1, $voucher, $user('near', ['assistance_distributions.record', 'financial_transactions.record_expense']))->payment_status);
+        $paid = [...$voucher, 'account_id' => $this->account('VOUCHERS', 10, ['type' => 'voucher'])->id];
+        $both = ['assistance_distributions.record', 'financial_transactions.record_expense'];
+        $near = $user('near', $both);
+        $this->assertForbidden(fn () => $this->pay(1, $paid, $deliverer));
+        $this->assertForbidden(fn () => $this->pay(1, $paid, $user('far', $both, ['A2'])));
+        $this->assertForbidden(fn () => $this->pay(1, $paid, $near));
+        $this->assignTo($paid['account_id'], $near);
+        $this->assertSame('paid', $this->pay(1, $paid, $near)->payment_status);
+        // Also for one from before the start that is recorded again, although nothing is paid for it.
+        $this->reverse($early, ['kind' => 'correction']);
+        $again = [...$voucher, 'distributed_on' => '2026-06-17', 'replaces_distribution_id' => $early->id];
+        $this->assertForbidden(fn () => $this->pay(1, $again, $deliverer));
+        $this->assertSame('not_recorded', $this->pay(1, $again, $near)->payment_status);
         $goods = $this->act(DistributionService::class, 'deliver', $deliverer, $this->request, $this->delivery([$this->boxes->id => 1], $voucher));
         $this->assertSame('no_payment', $goods->payment_status);
     }
@@ -129,19 +139,21 @@ class AssistancePaymentTest extends PaymentTestCase
         $box = $this->account('BOX', 100);
         $bank = $this->account('BANK', 100, ['type' => 'bank']);
         $wallet = $this->account('WALLET', 100, ['type' => 'e_wallet']);
+        $vouchers = $this->account('VOUCHERS', 100, ['type' => 'voucher']);
         $foreign = $this->account('FAR', 100, ['branch_id' => $this->branches['A2']]);
         $ended = $this->account('ENDED');
         $this->act(AccountService::class, 'deactivate', $this->admin, $ended, ['reason' => 'x']);
         $before = $this->everything();
 
-        foreach ([[null, 'cash'], [$foreign, 'cash'], [$ended, 'cash'], [$bank, 'cash'], [$wallet, 'cash'], [$box, 'bank_transfer'], [$box, 'other'], [$bank, 'e_wallet'], [$wallet, 'cheque']] as [$account, $method]) {
+        foreach ([[null, 'cash'], [$foreign, 'cash'], [$ended, 'cash'], [$bank, 'cash'], [$wallet, 'cash'], [$box, 'bank_transfer'], [$box, 'other'], [$bank, 'e_wallet'], [$wallet, 'cheque'],
+            [null, 'voucher'], [$box, 'voucher'], [$bank, 'voucher'], [$vouchers, 'cash'], [$vouchers, 'other']] as [$account, $method]) {
             $this->assertInvalid('account_id', fn () => $this->pay(5, ['account_id' => $account?->id, 'delivery_method' => $method, 'payment_reference' => '0001']));
         }
         $this->assertInvalid('amount', fn () => $this->pay('100.01', ['account_id' => $box->id]));
         $this->assertInvalid('account', fn () => $this->pay(5, ['account_id' => (string) Str::uuid()]));
-        // Before the start, and also without a payment.
+        // Before the start.
         $this->assertInvalid('distributed_on', fn () => $this->pay(5, ['account_id' => $box->id, 'distributed_on' => '2026-06-17']));
-        $this->assertInvalid('distributed_on', fn () => $this->pay(5, ['delivery_method' => 'voucher', 'distributed_on' => '2026-06-17']));
+        $this->assertInvalid('distributed_on', fn () => $this->pay(5, ['account_id' => $vouchers->id, 'delivery_method' => 'voucher', 'distributed_on' => '2026-06-17']));
         $this->assertEquals($before, $this->everything());
 
         // Goods do not depend on the books.
@@ -249,11 +261,13 @@ class AssistancePaymentTest extends PaymentTestCase
         $this->assertInvalid('status', fn () => $this->act(ReversalService::class, 'reverse', $this->admin, $income, ['kind' => 'correction', 'reason' => 'x', 'client_reference' => (string) Str::uuid()]));
     }
 
-    public function test_reversing_a_voucher_moves_no_money(): void
+    public function test_reversing_a_voucher_from_before_they_had_accounts_moves_no_money(): void
     {
         $this->setUpFinance();
         $box = $this->account('BOX', 100);
-        $voucher = $this->pay(5, ['delivery_method' => 'voucher']);
+        $voucher = $this->oldVoucher(5);
+        $this->assertSame('no_payment', $voucher->payment_status);
+        $this->assertInvalid('returned_on', fn () => $this->reverse($voucher, ['kind' => 'refund', 'returned_on' => '2026-06-20']));
         $this->assertForbidden(fn () => $this->reverse($voucher, ['kind' => 'refund'], $this->admin));
         $this->assertInvalid('account_id', fn () => $this->reverse($voucher, ['kind' => 'refund', 'account_id' => $box->id]));
         $this->assertSame('no_payment', $this->reverse($voucher, ['kind' => 'refund'])->payment_status);

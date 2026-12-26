@@ -882,10 +882,10 @@ Nothing changes until an organization is [set up](finance.md#setup). From then o
 |---|---|
 | Approval | Permission only; nothing is paid |
 | Allocation | Nothing is reserved or paid |
-| Delivery of `kind` `money` | [Pays at the same moment](finance.md#payments-of-assistance), from the `account_id` given; except vouchers |
+| Delivery of `kind` `money` | [Pays at the same moment](finance.md#payments-of-assistance), from the `account_id` given |
 | Reversal of one | Someone else, with a `kind`; the money goes back at the same moment |
 | A wrong delivery from before the start | [Recorded again](finance.md#mistakes-from-before-the-start) by naming the reversed one; nothing is paid |
-| Vouchers for money | Nothing is paid, but handing them out needs `financial_transactions.record_expense` |
+| Vouchers for money | [Paid from an account for vouchers](finance.md#vouchers-for-money), which holds those bought in advance |
 | Goods | As before |
 
 `payment_status` says whether a delivery was paid. Apart from

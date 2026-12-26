@@ -1,6 +1,6 @@
 # Operational finance
 
-Cashboxes, bank accounts and e-wallets, and the money that enters, leaves or moves between them. This is not
+Cashboxes, bank accounts, e-wallets and vouchers, and the money that enters, leaves or moves between them. This is not
 double-entry bookkeeping: there is no ledger, chart of accounts, budget or bank connection. The decisions behind it are in
 the [Milestone 6 notes](implementation/milestone-6-notes.md).
 
@@ -9,9 +9,10 @@ the [Milestone 6 notes](implementation/milestone-6-notes.md).
 
 ## Accounts
 
-- An account belongs to a branch, or to the whole organization. It is a `cashbox`, `bank` or `e_wallet`.
+- An account belongs to a branch, or to the whole organization. It is a `cashbox`, `bank`, `e_wallet` or, for
+  [vouchers](#vouchers-for-money) bought in advance, `voucher`.
 - Its type, code, branch and currency are permanent. The currency is always the organization's.
-- A cashbox or e-wallet never goes below zero. A bank account may, if `allows_overdraft` is on.
+- A cashbox, an e-wallet and vouchers never go below zero. A bank account may, if `allows_overdraft` is on.
 - An account is deactivated only when it is empty and has no drafts, and always with a reason. It is never deleted.
 - Creation, changes and changes of status stay visible under `/events`.
 
@@ -51,8 +52,8 @@ for the whole organization. Drafts are never deleted.
 - **A posted transaction never changes.** Mistakes are [reversed](#reversals).
 - An account has one opening balance, and nothing is dated before it. Without one, an account starts at zero.
 - Dates are never in the future, in the organization's time zone.
-- The method must suit the account: `cash` for a cashbox, `e_wallet` for an e-wallet, `bank_transfer`, `cheque` or `other`
-  for a bank. A cheque counts as received or paid on the date recorded; clearing is not followed.
+- The method must suit the account: `cash` for a cashbox, `e_wallet` for an e-wallet, `voucher` for vouchers,
+  `bank_transfer`, `cheque` or `other` for a bank. A cheque counts as received or paid on the date recorded; clearing is not followed.
 - For an account of the whole organization, `branch_id` says which branch the income or expense is for, and must be sent
   even if null. For a branch's account it is always that branch.
 - `client_reference` is a UUID made by the client. Sending the same one twice saves one transaction. `reference` is free
@@ -69,6 +70,7 @@ original. The original is not touched; `is_reversed` is worked out.
 | `correction` | It was recorded wrongly | The original's | The original's |
 | `refund` | The money really came back | The day it did | The original's, or another of the same branch or the organization |
 
+- Vouchers are only refunded into an account for vouchers, and money only into another one.
 - Always the full amount, once, and with a reason. To correct a transaction, reverse it and record the right one.
 - A reversal is a draft that **someone else posts**, even for income. It cannot be edited, only cancelled and recorded again.
 - A reversal cannot be reversed. Transfers and opening balances can only be corrected, not refunded.
@@ -88,7 +90,7 @@ posted with a date in closed books, so the balances of those days no longer chan
   sent as `pending_drafts`, so nobody closes without knowing. Their recorders can then change the date or cancel them; a
   draft reversal is cancelled and recorded again.
 - **Below zero:** only the present balance is checked when something is posted, so a backdated payment can leave an account below
-  zero on a past day. For a cashbox or e-wallet that means a wrong date. Closing names each such account with its first such
+  zero on a past day. For anything but a bank account that means a wrong date. Closing names each such account with its first such
   day in the period, without amounts, and is refused until their number is sent as `negative_accounts`.
 - Replacing an opening balance that lies in closed books means opening them first, because it must stay before all other
   transactions.
@@ -127,11 +129,10 @@ at all**: one posted expense with the amount, date, method and branch of the del
 - `POST /assistance-requests/{id}/distributions` needs an `account_id`. Each part of an allocation, and each account, is a
   delivery of its own.
 - The account belongs to the branch of the delivery or to the organization, and suits the method: `cash` a cashbox,
-  `e_wallet` an e-wallet; `bank_transfer`, `cheque` and `other` a bank.
-- Goods are never paid here. Neither are vouchers for money: record the expense, in another category,
-  when they are bought or settled. Handing one out still needs `financial_transactions.record_expense` in the branch.
+  `e_wallet` an e-wallet, `voucher` [vouchers](#vouchers-for-money); `bank_transfer`, `cheque` and `other` a bank.
+- Goods are never paid here, also when they are handed out as a voucher.
 - A cheque needs its number, in `payment_reference`, before the setup as well.
-- The date must be in open books, for vouchers too. Goods do not depend on the books.
+- The date must be in open books. Goods do not depend on the books.
 - The person who delivers needs `assistance_distributions.record`, and `financial_transactions.record_expense` for the account.
   They post the payment themselves; the second person is the final approver, who cannot deliver.
 
@@ -150,8 +151,37 @@ at all**: one posted expense with the amount, date, method and branch of the del
   unless `returned_on` is before the start: the opening balances hold that money, so it names no account and moves nothing.
   If only a part came back, record it as ordinary income instead.
 - A delivery for an archived family or beneficiary can be reversed, but only recorded again after restoring them.
+- Vouchers come back to an account for vouchers, and money to another one.
 - The payment itself cannot be reversed, edited or cancelled under `/financial-transactions`.
 - Money taken from the wrong account is moved with a transfer.
+
+### Vouchers for money
+
+They are bought in advance and kept, by their value, in an account of type `voucher`. **Buying them is a transfer and handing one
+out is the expense.** The balance is what is still in hand.
+
+| What happens | What to record |
+|---|---|
+| Bought | A transfer from the bank or cashbox to the voucher account, posted by a second person |
+| Bought for less than their value | A transfer of what was paid, and income in the voucher account for the difference, in a category such as "Discounts" |
+| A fee for buying them | An ordinary expense from the account that paid it |
+| Handed out | A delivery with the method `voucher` and the voucher account as `account_id` |
+| Brought back | The delivery is reversed as a `refund`, into a voucher account |
+| Lost or expired | An expense from the voucher account in a category of its own, posted by a second person |
+| Returned to the shop for money | A transfer back |
+
+- Once finance is set up, no voucher for money is handed out without such an account, or beyond what it holds.
+- Whoever hands one out also needs `financial_transactions.record_expense` in the branch where the family or beneficiary is now.
+- Only the total value is followed, not single vouchers, their numbers or when they expire. Each shop can have an account of its own.
+- Count the vouchers from time to time and compare them with the balance, like a cashbox.
+- **Those in hand when this begins:** if buying them was never recorded as an expense, enter their value as the opening balance. If
+  it was, reverse that expense and record it again for the vouchers already handed out; then enter the rest as a transfer from the
+  account that paid. Otherwise the same money counts twice.
+- **Those handed out by an earlier version** stay as they are: no payment, and a figure of their own in reports. Reversing
+  one moves nothing. If such a voucher really came back and will be used again, or was recorded wrongly and is
+  recorded again, enter its value as income in the voucher account first.
+
+An accountant should confirm that assistance is an expense when a voucher is handed out, and not when it is bought.
 
 ### Mistakes from before the start
 
@@ -167,7 +197,7 @@ first open day. It is refused if the account no longer holds the money. If part 
 with what was kept, and record that part as ordinary income.
 
 Finance sees the number of the request, never the recipient or reasons. Assistance sees `payment_status`: `paid`, `returned`,
-`no_payment` (goods and vouchers) or `not_recorded`, never the account or its balance.
+`no_payment` (goods, and vouchers handed out by an earlier version) or `not_recorded`, never the account or its balance.
 
 ## Reports
 
@@ -194,6 +224,7 @@ Totals accept a `branch_id`. A branch one cannot reach is refused in the same wa
 - **`financial_reports.view` shows totals of one's branches whichever account paid**, also to people without any account. Grant it
   carefully. What belongs to the whole organization has no branch, and is only shown with organization-wide access.
 - **Transfers and opening balances are neither income nor expenses.** They appear in statements and balances.
+- The `total` of `balances` includes vouchers in hand. `by_type` shows them apart from money.
 - **A reversal is subtracted from its category, on its own date**, and never counted as the opposite. `recorded` less `corrected`
   and `refunded` gives `total`, which can be negative if something from an earlier period was reversed.
 - Names of payers and payees, and reasons for reversals, are in statements only with `financial_transactions.view_sensitive`.
@@ -203,11 +234,11 @@ Totals accept a `branch_id`. A branch one cannot reach is refused in the same wa
 | Part | Meaning |
 |---|---|
 | `paid` | Payments from accounts less what was corrected or refunded. The same money as in the expenses |
-| `vouchers` | Handed out and not paid here. The expense that settles them is not linked to them |
+| `vouchers` | Handed out by an earlier version, without a payment. Later ones are `paid` |
 | `not_recorded` | Money delivered before the start of finance, so without a payment |
 | `returned_from_before_start` | Money of such a delivery that came back. Income, not a negative expense |
 
-Vouchers and `not_recorded` count as reversed on the day of the reversal, which PostgreSQL fixes at that moment. Goods have no amount of money and are left out, as is
+`vouchers` and `not_recorded` count as reversed on the day of the reversal, which PostgreSQL fixes at that moment. Goods have no amount of money and are left out, as is
 whatever is approved or allocated but not delivered. Recipients are never shown.
 
 Totals follow the branch in which something was delivered. Single deliveries are listed for people who can also open the request now,
@@ -285,7 +316,9 @@ Besides row-level security, forced on all seven tables:
 | A closing records the last transaction number, after waiting for all postings that had begun | Trigger |
 | A delivery of money records the last closing before it, and the day of its reversal, which must be open | Trigger, column privileges |
 | A delivery of money and its payment match and are reversed together; nothing else is linked to a payment | Triggers at the end of the transaction, unique index |
-| Whoever pays or takes back is active and has the permissions, branch and account; the same for handing out vouchers, without an account | Triggers |
+| Whoever pays or takes back is active and has the permissions, branch and account | Triggers |
+| Vouchers are paid from an account for vouchers, and come back to one; money never does | Triggers |
+| Only vouchers from before this rule have no payment, and the application cannot mark others so | Trigger, column privileges |
 | Only a reversed delivery from before the start is replaced, once, in its request, and by nothing larger | Triggers, unique index, foreign key |
 | Income from a refund is corrected only together with a replacement, and by someone else | Trigger at the end of the transaction |
 | Before the setup only corrections are posted; after it only deliveries use the category of assistance | Trigger with a shared lock |
@@ -400,7 +433,8 @@ expense** at this place in the log: the real amount, date, account and method, i
 - The category for assistance is refused, because only deliveries use it. So **reports of assistance leave this money out**, although
   the expenses contain it. Tell the organization, and have its accountant confirm this treatment.
 - If the delivery was reversed later, reverse this expense at that place in the log.
-- Goods and vouchers were not paid from an account. Record nothing for them.
+- Goods were not paid from an account. Record nothing for them. The same holds for vouchers without a payment in the old database, which an
+  earlier version handed out. If the backup lacks them, they cannot be recorded again without one, so note them for the organization.
 
 ### Comparing the money
 
@@ -438,7 +472,7 @@ and its lost payment only in the old one. The query does not show who recorded o
 references.
 
 **Then compare with the real money**, also if there was no difference: count every cashbox, and look at the balance of every bank account
-and e-wallet, taking into account cheques and transfers still on their way. If the old database cannot be read, this and the
+and e-wallet, and count the vouchers, taking into account cheques and transfers still on their way. If the old database cannot be read, this and the
 organization's receipts are all there is. Look for the cause of a difference. Do not make it disappear with an invented
 income or expense.
 
@@ -459,11 +493,17 @@ works with the new tables as long as no organization is set up.
 php artisan migrate --database=pgsql_owner --force
 ```
 
-This runs `2026_12_27_000001`, `2026_12_28_000001`, `2026_12_29_000001`, `2026_12_30_000001` and `2026_12_31_000001` to `2026_12_31_000004`, `2027_01_01_000001` and `2027_01_02_000001`. The first fails, changing nothing, if a request holds money in
+This runs `2026_12_27_000001`, `2026_12_28_000001`, `2026_12_29_000001`, `2026_12_30_000001` and `2026_12_31_000001` to `2026_12_31_000004`, `2027_01_01_000001`,
+`2027_01_02_000001` and `2027_01_03_000001`. The first fails, changing nothing, if a request holds money in
 another currency or a quantity that is not a number. Do not roll them back once accounts are in use: that deletes them. The third
 refuses to be rolled back while there are reversals of any organization. `2026_12_31_000004` refuses, before anything is changed, while
-there is a setup, a cheque or a reversal with a kind, and the last two while any closing has recorded what it covered.
-The last one works out the days of earlier reversals, with the organization's present timezone. No migration changes existing deliveries or sets an organization up.
+there is a setup, a cheque or a reversal with a kind, and the last three while any closing has recorded what it covered.
+The last one also refuses once there is an account for vouchers. `2027_01_02_000001` works out the days of earlier reversals, with the organization's
+present timezone, and `2027_01_03_000001` marks all earlier deliveries as made before vouchers had accounts. Nothing else about existing
+deliveries changes, and no migration sets an organization up.
+
+**Organizations that are already set up cannot hand out vouchers for money after the last migration** until they have an account for them
+that holds enough. [Those in hand](#vouchers-for-money) are entered first.
 
 ```bash
 php artisan db:seed --class=PermissionSeeder --force
@@ -472,7 +512,7 @@ php artisan db:seed --class=PermissionSeeder --force
 Then assign the permissions to roles. At least two people are needed: one records and another posts. People who
 deliver or reverse money also need the financial permission [above](#payments-of-assistance), and the account.
 
-- [ ] `php artisan migrate:status --database=pgsql_owner` shows all ten as `Ran`.
+- [ ] `php artisan migrate:status --database=pgsql_owner` shows all eleven as `Ran`.
 - [ ] The query below returns 7 rows, all `t`.
 - [ ] A user with `financial_accounts.view` but no assignment gets an empty list from `GET /financial-accounts`.
 

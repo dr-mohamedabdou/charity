@@ -152,7 +152,7 @@ class BeforeSetupTest extends PaymentTestCase
             $this->owner()->select("select table_name, column_name from information_schema.columns where table_schema = 'public' order by 1, 2"),
             $this->owner()->select('select tgrelid::regclass::text, tgname from pg_trigger where not tgisinternal order by 1, 2'), $this->rows('financial_setups'), $this->rows('assistance_distributions')];
         $before = $state();
-        $this->assertSqlState('23514', fn () => Artisan::call('migrate:rollback', ['--database' => 'pgsql_owner', '--force' => true, '--step' => 4]));
+        $this->assertSqlState('23514', fn () => Artisan::call('migrate:rollback', ['--database' => 'pgsql_owner', '--force' => true, '--step' => 5]));
         $this->assertEquals($before, $state());
     }
 
@@ -194,7 +194,7 @@ class BeforeSetupTest extends PaymentTestCase
         $this->act(DistributionService::class, 'reverse', $this->admin, $wrong, ['reason' => 'x']);
         $this->deliver($this->request, [$this->money->id => 20], ['distributed_on' => '2026-06-17', 'delivery_method' => 'voucher']);
         $tables = ['financial_accounts', 'financial_transactions', 'financial_categories', 'assistance_requests', 'assistance_allocations', 'assistance_distributions', 'assistance_distribution_items'];
-        $new = ['assistance_distribution_id', 'reversal_kind', 'replaces_distribution_id', 'returned_on', 'reversed_on', 'closings_before'];
+        $new = ['assistance_distribution_id', 'reversal_kind', 'replaces_distribution_id', 'returned_on', 'reversed_on', 'closings_before', 'before_voucher_accounts'];
         $owner = $this->owner();
         $default = DB::getDefaultConnection();
         DB::setDefaultConnection('pgsql_owner');
@@ -206,11 +206,13 @@ class BeforeSetupTest extends PaymentTestCase
             $before = $read();
             $this->assertCount(4, $before[1]);
             $migrations = array_map(fn ($path) => require $path, [...glob(database_path('migrations/2026_12_31_*.php')), ...glob(database_path('migrations/2027_*.php'))]);
-            $this->assertCount(6, $migrations);
+            $this->assertCount(7, $migrations);
             array_map(fn ($migration) => $migration->down(), array_reverse($migrations));
             $this->assertEquals($before, $read());
             array_map(fn ($migration) => $migration->up(), $migrations);
             $this->assertEquals($before, $read());
+            // The voucher is one of those that are never paid.
+            $this->assertSame([true, true], $owner->table('assistance_distributions')->pluck('before_voucher_accounts')->all());
         } finally {
             $owner->rollBack();
             DB::setDefaultConnection($default);

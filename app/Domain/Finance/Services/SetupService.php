@@ -48,7 +48,7 @@ class SetupService extends ClosingService
                     $field, "Choose an active category of {$type->value}.");
             }
 
-            $this->ensure(Distribution::where('kind', 'money')->where('delivery_method', '<>', 'voucher')->whereNull('reversed_at')->where('distributed_on', '>=', $start)->doesntExist(),
+            $this->ensure(Distribution::paidAtHandover()->whereNull('reversed_at')->where('distributed_on', '>=', $start)->doesntExist(),
                 'starts_on', 'Money was already delivered on or after this day. Choose a later one.');
             $this->ensure(FinancialTransaction::standingBefore($start)->doesntExist(),
                 'starts_on', 'Transactions were already posted before this day. Choose an earlier one, or correct them first.');

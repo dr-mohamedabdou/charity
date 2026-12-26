@@ -4,6 +4,7 @@ namespace Tests\Feature\Finance;
 
 use App\Domain\Assistance\Models\Allocation;
 use App\Domain\Assistance\Models\AssistanceRequest;
+use App\Domain\Assistance\Models\Distribution;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialSetup;
 use App\Domain\Finance\Services\AccountService;
@@ -106,6 +107,21 @@ abstract class PaymentTestCase extends AssistanceTestCase
             'status' => 'posted', 'posted_by_user_id' => $by ?? $this->checker->id, 'posted_at' => now(),
             'transaction_number' => DB::table('financial_transactions')->max('transaction_number') + 1,
         ]);
+    }
+
+    /** A voucher for money as an earlier version saved it: marked as such, and without a payment. */
+    protected function oldVoucher(int $amount, string $date = '2026-06-20'): Distribution
+    {
+        $id = (string) Str::uuid();
+        $this->owner()->transaction(function ($owner) use ($id, $amount, $date) {
+            $owner->select("select set_config('app.current_tenant_id', ?, true)", [$this->tenantA->id]);
+            $row = ['tenant_id' => $this->tenantA->id, 'assistance_request_id' => $this->request->id];
+            $owner->table('assistance_distributions')->insert([...$row, 'id' => $id, 'kind' => 'money', 'distributed_on' => $date, 'delivery_method' => 'voucher', 'recipient_name' => 'Invented Neighbour',
+                'recipient_relationship' => 'neighbour', 'acknowledgement' => 'signature', 'client_reference' => (string) Str::uuid(), 'recorded_by_user_id' => $this->admin->id, 'before_voucher_accounts' => true]);
+            $owner->table('assistance_distribution_items')->insert([...$row, 'distribution_id' => $id, 'allocation_id' => $this->money->id, 'quantity' => $amount]);
+        });
+
+        return $this->asTenant($this->tenantA, fn () => Distribution::findOrFail($id));
     }
 
     /** @return list<object> */

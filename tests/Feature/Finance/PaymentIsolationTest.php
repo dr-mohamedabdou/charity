@@ -40,6 +40,7 @@ class PaymentIsolationTest extends PaymentTestCase
         $by = ['recorded_by_user_id' => $wide->id];
         $this->write();
         $this->write($by, ['source_account_id' => $shared->id, 'branch_id' => $this->branches['A1'], ...$by]);
+        $vouchers = $this->account('VOUCHERS', 50, ['type' => 'voucher']);
         $before = count($this->rows('assistance_distributions'));
 
         foreach ([
@@ -59,14 +60,19 @@ class PaymentIsolationTest extends PaymentTestCase
             'recorded by someone else' => [[], ['recorded_by_user_id' => $wide->id, 'posted_by_user_id' => $this->payer->id]],
             'posted by someone else' => [[], ['posted_by_user_id' => $wide->id]],
             'income' => [[], ['type' => 'income', 'source_account_id' => null, 'destination_account_id' => $this->box->id, 'category_id' => $this->category('income')]],
-            'a voucher' => [['delivery_method' => 'voucher'], ['method' => 'other', 'source_account_id' => $bank->id]],
+            'a voucher without a payment' => [['delivery_method' => 'voucher'], null],
+            'a voucher from a bank' => [['delivery_method' => 'voucher'], ['method' => 'voucher', 'source_account_id' => $bank->id]],
+            'a voucher from a cashbox' => [['delivery_method' => 'voucher'], ['method' => 'voucher']],
+            'a voucher paid in another way' => [['delivery_method' => 'voucher'], ['source_account_id' => $vouchers->id]],
+            'more vouchers than there are' => [['delivery_method' => 'voucher', 'quantity' => 51], ['method' => 'voucher', 'source_account_id' => $vouchers->id, 'amount' => 51]],
+            'cash from vouchers' => [[], ['source_account_id' => $vouchers->id]],
             'goods' => [['kind' => 'in_kind', 'delivery_method' => 'collection'], []],
         ] as $name => [$delivery, $payment]) {
             $this->assertRefused($name, fn () => $this->write($delivery, $payment));
         }
         $this->assertCount($before, $this->rows('assistance_distributions'));
+        $this->write(['delivery_method' => 'voucher', 'quantity' => 50], ['method' => 'voucher', 'source_account_id' => $vouchers->id, 'amount' => 50]);
         // What needs none is saved without one.
-        $this->write(['delivery_method' => 'voucher'], null);
         $this->write(['kind' => 'in_kind', 'delivery_method' => 'collection'], null);
     }
 
@@ -98,7 +104,7 @@ class PaymentIsolationTest extends PaymentTestCase
         // At a level that would not see a setup or closing.
         try {
             DB::statement('set session characteristics as transaction isolation level repeatable read');
-            $this->assertRefused('isolation', fn () => $this->write(['delivery_method' => 'voucher'], null));
+            $this->assertRefused('isolation', fn () => $this->write());
         } finally {
             DB::statement('set session characteristics as transaction isolation level read committed');
         }
@@ -183,9 +189,9 @@ class PaymentIsolationTest extends PaymentTestCase
         $this->assertRefused('ordinary', fn () => $this->takeBack($delivery, $ordinary, null));
         // Two people are still needed for anything that is not a delivery.
         $this->assertRefused('alone', fn () => $this->checked(fn () => $this->markPosted($this->insertPayment(null, ['category_id' => $this->category('expense', 'other')]), $this->payer->id)));
-        // A voucher has a kind of reversal, although nothing was paid. Goods have none.
-        [$voucher] = $this->write(['delivery_method' => 'voucher'], null);
-        foreach ([['reversal_kind' => null], ['reversal_kind' => 'x'], ['reversed_by_user_id' => $this->payer->id]] as $i => $back) {
+        // An old voucher has a kind of reversal, although nothing was paid. Goods have none.
+        $voucher = $this->oldVoucher(10, '2026-06-19')->id;
+        foreach ([['reversal_kind' => null], ['reversal_kind' => 'x'], ['reversed_by_user_id' => $this->admin->id]] as $i => $back) {
             $this->assertRefused("voucher {$i}", fn () => $this->takeBack($voucher, null, $back, null));
         }
         $this->assertRefused('voucher with a day', fn () => $this->takeBack($voucher, null, ['reversal_kind' => 'refund', 'returned_on' => '2026-06-19'], null));
@@ -366,15 +372,74 @@ class PaymentIsolationTest extends PaymentTestCase
     {
         $deliverer = $this->createUser($this->tenantA, 'deliverer@a.test', ['assistance_distributions.record'], ['A1']);
         $voucher = fn (User $by, array $attributes = []) => $this->write(['delivery_method' => 'voucher', 'recorded_by_user_id' => $by->id, ...$attributes], null);
-        $voucher($deliverer, ['distributed_on' => '2026-06-17']);
+        [$early] = $voucher($deliverer, ['distributed_on' => '2026-06-17']);
         $this->begin();
         $all = ['assistance_distributions.record', 'financial_transactions.record_expense'];
+        $vouchers = $this->account('VOUCHERS', 50, ['type' => 'voucher']);
+        $near = $this->createUser($this->tenantA, 'near@a.test', [...$all, 'financial_accounts.oversee'], ['A1']);
+        $paid = fn (User $by) => $this->write(['delivery_method' => 'voucher', 'recorded_by_user_id' => $by->id], ['method' => 'voucher', 'source_account_id' => $vouchers->id, 'recorded_by_user_id' => $by->id]);
+        $this->assertRefused('without a payment', fn () => $voucher($near));
+        $paid($near);
+        // One from before the start is recorded again without an account, so only this right is checked.
+        $this->takeBack($early, null, [], null);
+        $again = ['distributed_on' => '2026-06-17', 'replaces_distribution_id' => $early];
         foreach (['no right' => $deliverer, 'another branch' => $this->createUser($this->tenantA, 'far@a.test', $all, ['A2']), 'inactive' => $this->createUser($this->tenantA, 'gone@a.test', $all, ['A1'], ['is_active' => false])] as $name => $user) {
-            $this->assertRefused($name, fn () => $voucher($user));
+            $this->assertRefused($name, fn () => $paid($user));
+            $this->assertRefused("{$name}, again", fn () => $voucher($user, $again));
         }
-        // Without an account, because nothing is paid. Goods need no right to spend.
-        $voucher($this->createUser($this->tenantA, 'near@a.test', $all, ['A1']));
+        $voucher($near, $again);
+        // Goods need no right to spend.
         $voucher($deliverer, ['kind' => 'in_kind']);
+    }
+
+    public function test_vouchers_come_back_as_vouchers_and_money_as_money(): void
+    {
+        $early = $this->withDatabaseTenant($this->tenantA, fn () => array_map(fn ($method) => $this->insertDelivery(['delivery_method' => $method, 'distributed_on' => '2026-06-17']), ['voucher', 'cash']));
+        $this->begin();
+        [$vouchers, $others] = [$this->account('VOUCHERS', 50, ['type' => 'voucher']), $this->account('OTHERS', 0, ['type' => 'voucher'])];
+        [$voucher, $paid] = $this->write(['delivery_method' => 'voucher'], ['method' => 'voucher', 'source_account_id' => $vouchers->id]);
+        [$cash, $spent] = $this->write();
+        $back = ['reversal_kind' => 'refund', 'returned_on' => '2026-06-19'];
+        $to = fn (FinancialAccount $account) => ['reversal_kind' => 'refund', 'destination_account_id' => $account->id];
+        $income = fn (FinancialAccount $account) => ['type' => 'income', 'category_id' => $this->category('income'), 'reverses_transaction_id' => null, 'reversal_kind' => null, 'reversal_reason' => null, 'destination_account_id' => $account->id];
+
+        $this->assertRefused('a voucher as money', fn () => $this->takeBack($voucher, $paid, $back, $to($this->box)));
+        $this->assertRefused('a voucher without a day', fn () => $this->takeBack($voucher, $paid, ['reversal_kind' => 'refund'], $to($others)));
+        $this->assertRefused('money as vouchers', fn () => $this->takeBack($cash, $spent, $back, $to($vouchers)));
+        $this->assertRefused('an early voucher as money', fn () => $this->takeBack($early[0], null, $back, $income($this->box)));
+        $this->assertRefused('early money as vouchers', fn () => $this->takeBack($early[1], null, $back, $income($vouchers)));
+        $this->takeBack($voucher, $paid, $back, $to($others));
+        $this->takeBack($cash, $spent, $back, $to($this->box));
+        $this->takeBack($early[0], null, $back, $income($vouchers));
+        $this->takeBack($early[1], null, $back, $income($this->box));
+        $this->assertSame([5000, 1000, 51000], array_map($this->balance(...), [$vouchers, $others, $this->box]));
+
+        // A draft that is not for a delivery, also when its account is changed.
+        $gift = $this->posted($vouchers, 5, '2026-06-19');
+        $draft = ['type' => 'income', 'amount' => 5, 'category_id' => $this->category('income', 'other'), 'method' => null, 'transaction_date' => '2026-06-19',
+            'reverses_transaction_id' => $gift, 'reversal_kind' => 'refund', 'reversal_reason' => 'x'];
+        $this->assertRefused('a gift', fn () => $this->checked(fn () => $this->insertPayment(null, [...$draft, 'source_account_id' => $this->box->id])));
+        $id = $this->checked(fn () => $this->insertPayment(null, [...$draft, 'source_account_id' => $others->id]));
+        try {
+            $this->checked(fn () => DB::table('financial_transactions')->where('id', $id)->update(['source_account_id' => $this->box->id]));
+        } catch (PDOException) {
+            // Refused by a check or a missing privilege.
+        }
+        $this->assertSame($others->id, collect($this->rows('financial_transactions'))->firstWhere('id', $id)->source_account_id);
+    }
+
+    public function test_only_the_owner_marks_a_voucher_as_never_paid(): void
+    {
+        $this->begin();
+        $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->write(['delivery_method' => 'voucher', 'before_voucher_accounts' => true], null));
+        [$cash] = $this->write();
+        $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->checked(fn () => DB::table('assistance_distributions')->where('id', $cash)->update(['before_voucher_accounts' => true])));
+    }
+
+    public function test_an_account_for_vouchers_cannot_be_lost_by_rolling_back(): void
+    {
+        $this->account('VOUCHERS', 0, ['type' => 'voucher']);
+        $this->assertRollbackIsRefused('2027_01_03_000001_hand_out_vouchers_from_accounts.php');
     }
 
     public function test_a_new_cheque_has_a_number_and_an_old_one_can_still_be_reversed(): void

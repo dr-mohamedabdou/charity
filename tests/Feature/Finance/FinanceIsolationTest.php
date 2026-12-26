@@ -102,6 +102,8 @@ class FinanceIsolationTest extends FinanceTestCase
             [self::CHECK, 'financial_accounts', [...$account, 'allows_overdraft' => true]],
             [self::CHECK, 'financial_accounts', [...$account, 'type' => 'e_wallet', 'bank_name' => 'x']],
             [self::CHECK, 'financial_accounts', [...$account, 'type' => 'e_wallet', 'allows_overdraft' => true]],
+            [self::CHECK, 'financial_accounts', [...$account, 'type' => 'voucher', 'account_number' => '1']],
+            [self::CHECK, 'financial_accounts', [...$account, 'type' => 'voucher', 'allows_overdraft' => true]],
             [self::FOREIGN_KEY_VIOLATION, 'financial_accounts', [...$account, 'code' => 'x', 'currency' => 'USD']],
             [self::UNIQUE_VIOLATION, 'financial_accounts', $account],
             [self::UNIQUE_VIOLATION, 'financial_categories', $this->a['financial_categories']],

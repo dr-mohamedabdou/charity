@@ -2,6 +2,7 @@
 
 namespace App\Domain\Finance\Services;
 
+use App\Domain\Finance\AccountType;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\ReversalKind;
@@ -55,6 +56,8 @@ class ReversalService extends FinanceService
 
             if ($isRefund) {
                 $this->ensure(in_array($used->first()->branch_id, [null, $original->branch_id], true), 'account_id', 'Choose an account of the same branch, or of the organization.');
+                $this->ensure($accounts->pluck('type')->map(fn (AccountType $type) => $type === AccountType::Voucher)->unique()->count() === 1,
+                    'account_id', 'Vouchers come back to an account for vouchers, and money to another one.');
             }
 
             $used->each(fn (FinancialAccount $account) => $this->ensure($account->is_active, 'account', 'This account is not active. Reactivate it first.'));

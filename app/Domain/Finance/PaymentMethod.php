@@ -9,6 +9,7 @@ enum PaymentMethod: string
     case BankTransfer = 'bank_transfer';
     case EWallet = 'e_wallet';
     case Cheque = 'cheque';
+    case Voucher = 'voucher';
     case Other = 'other';
 
     /** @return list<self> */
@@ -18,6 +19,7 @@ enum PaymentMethod: string
             AccountType::Cashbox => [self::Cash],
             AccountType::Bank => [self::BankTransfer, self::Cheque, self::Other],
             AccountType::EWallet => [self::EWallet],
+            AccountType::Voucher => [self::Voucher],
         };
     }
 }

@@ -48,6 +48,18 @@ class PaymentConcurrencyTest extends PaymentTestCase
         $this->assertCount(1, $this->rows('assistance_distributions'));
     }
 
+    public function test_the_last_vouchers_are_handed_out_once(): void
+    {
+        $this->setUpFinance();
+        $vouchers = $this->account('VOUCHERS', 900, ['type' => 'voucher']);
+        $second = $this->approved(['assistance_type_id' => $this->supportType('second', ['requires_eligibility' => false])->id, 'family_id' => $this->family('F9')->id]);
+        $give = fn (AssistanceRequest $request, string $allocation) => $this->startProcess('pay', $request->id, json_encode($this->delivery([$allocation => 600], ['delivery_method' => 'voucher', 'account_id' => $vouchers->id])));
+        $allocation = $this->allocate($second, 1000)->id;
+        $this->assertSame(['done', 'refused'], $this->together($this->lockAccount($vouchers), fn () => [$give($this->request, $this->money->id), $give($second, $allocation)]));
+        $this->assertSame(30000, $this->balance($vouchers));
+        $this->assertCount(1, $this->rows('assistance_distributions'));
+    }
+
     public function test_a_delivery_is_taken_back_once(): void
     {
         $this->setUpFinance();

@@ -164,7 +164,7 @@ class ReportService extends FinanceService
 
     /**
      * What was really paid for assistance, and apart from it the money that was handed out without a payment:
-     * vouchers, and deliveries from before finance was set up. Goods have no amount of money.
+     * vouchers from before they had accounts, and deliveries from before finance was set up. Goods have no amount of money.
      */
     public function assistancePayments(User $actor, array $input): array
     {
@@ -182,9 +182,9 @@ class ReportService extends FinanceService
         $unpaid = $this->deliveries($actor, $period)->whereDoesntHave('payment', $this->isExpense(...))
             ->where(fn (Builder $either) => $either->where('distributed_on', '>=', $period['from'])->orWhereBetween('reversed_on', [$period['from'], $period['to']]))
             ->join('assistance_distribution_items as i', fn ($join) => $join->on('i.tenant_id', 'assistance_distributions.tenant_id')->on('i.distribution_id', 'assistance_distributions.id'))
-            ->toBase()->groupByRaw("grouping sets ((delivery_method = 'voucher', branch_id), (delivery_method = 'voucher'))")
+            ->toBase()->groupByRaw("grouping sets ((delivery_method = 'voucher' and before_voucher_accounts, branch_id), (delivery_method = 'voucher' and before_voucher_accounts))")
             ->selectRaw(<<<'SQL'
-                delivery_method = 'voucher' as is_voucher, branch_id, grouping(branch_id) as level,
+                delivery_method = 'voucher' and before_voucher_accounts as is_voucher, branch_id, grouping(branch_id) as level,
                 coalesce(sum(i.quantity) filter (where distributed_on >= ?), 0)::numeric(20, 2) as delivered,
                 coalesce(sum(i.quantity) filter (where reversed_on between ? and ?), 0)::numeric(20, 2) as reversed,
                 (coalesce(sum(i.quantity) filter (where distributed_on >= ?), 0) - coalesce(sum(i.quantity) filter (where reversed_on between ? and ?), 0))::numeric(20, 2) as total
@@ -273,7 +273,7 @@ class ReportService extends FinanceService
                     // How it was handed over, which stays true after a reversal.
                     'payment' => match (true) {
                         $payment !== null => 'paid',
-                        $delivery->delivery_method === 'voucher' => 'voucher',
+                        ! $delivery->isPaidAtHandover() => 'voucher',
                         default => 'not_recorded',
                     },
                     'reversed_on' => $isIncluded ? $reversedOn : null,

@@ -144,7 +144,7 @@ class ReportsTest extends PaymentTestCase
         // Before the start: one stays, one was wrong, and the money of one came back afterwards.
         $early = fn (int $amount) => $this->give($amount, ['distributed_on' => '2026-06-15']);
         [$kept, $wrong, $back] = [$early(1), $early(2), $early(4)];
-        $this->give(3, ['distributed_on' => '2026-06-15', 'delivery_method' => 'voucher']);
+        $this->oldVoucher(3, '2026-06-15');
         $this->begin();
         $box = $this->account();
         $this->posted($box, 1000, '2026-06-16');
@@ -155,7 +155,7 @@ class ReportsTest extends PaymentTestCase
         $pay(100, '2026-06-17');
         $this->takeBack($pay(50, '2026-06-18'), 'correction');
         $this->takeBack($pay(30, '2026-06-18'), 'refund', ['returned_on' => '2026-06-19']);
-        $voucher = fn (int $amount, string $date) => $this->give($amount, ['delivery_method' => 'voucher', 'distributed_on' => $date]);
+        $voucher = $this->oldVoucher(...);
         $voucher(200, '2026-06-18');
         $this->takeBack($voucher(10, '2026-06-19'), 'correction');
         $this->deliver($this->request, [$this->boxes->id => 2], ['delivery_method' => 'collection']);
@@ -261,7 +261,7 @@ class ReportsTest extends PaymentTestCase
         $second = $this->posted($box, 60, '2026-06-18');
         $wrong = $this->give(15, ['delivery_method' => 'cash', 'account_id' => $box->id, 'distributed_on' => '2026-06-17']);
         $paid = $this->give(100, ['delivery_method' => 'cash', 'account_id' => $box->id, 'distributed_on' => '2026-06-17']);
-        $voucher = $this->give(20, ['delivery_method' => 'voucher', 'distributed_on' => '2026-06-17']);
+        $voucher = $this->oldVoucher(20, '2026-06-17');
         $closing = $this->act(ClosingService::class, 'close', $this->admin, ['closed_through' => '2026-06-18']);
         $period = ['from' => '2026-06-16', 'to' => '2026-06-18'];
         $all = fn (array $more = []) => [
@@ -290,7 +290,7 @@ class ReportsTest extends PaymentTestCase
         $this->undo($second, $box, 60, '2026-06-18', 'correction');
         $this->takeBack($wrong, 'correction');
         $this->posted($new, 12, '2026-06-17');
-        $this->give(40, ['delivery_method' => 'voucher', 'distributed_on' => '2026-06-17']);
+        $this->oldVoucher(40, '2026-06-17');
         $this->give(30, ['delivery_method' => 'cash', 'account_id' => $box->id, 'distributed_on' => '2026-06-17']);
         $this->assertSame($before, $all(['closing_id' => $closing->id]));
         [$statement, $balances, $income, , $assistance] = $all();
@@ -575,8 +575,8 @@ class ReportsTest extends PaymentTestCase
     public function test_the_day_of_a_reversal_is_fixed_and_open(): void
     {
         $this->begin();
-        $voucher = $this->give(20, ['delivery_method' => 'voucher', 'distributed_on' => '2026-06-17']);
-        $other = $this->give(1, ['delivery_method' => 'voucher', 'distributed_on' => '2026-06-17']);
+        $voucher = $this->oldVoucher(20, '2026-06-17');
+        $other = $this->oldVoucher(1, '2026-06-17');
         $this->travelTo('2026-06-19 22:30:00'); // The 20th in Cairo.
         $this->takeBack($voucher, 'correction');
         $this->travelTo('2026-06-21 12:00:00');
@@ -636,7 +636,7 @@ class ReportsTest extends PaymentTestCase
         $box = $this->account();
         $this->posted($box, 100, '2026-06-16');
         $this->give(10, ['delivery_method' => 'cash', 'account_id' => $box->id]);
-        $this->give(3, ['delivery_method' => 'voucher']);
+        $this->oldVoucher(3);
         [$near, $far, $both] = array_map(fn ($branches) => $this->createUser($this->tenantA, strtolower(implode($branches)).'@a.test', [ReportService::VIEW, 'assistance_distributions.view'], $branches), [['A1'], ['A2'], ['A1', 'A2']]);
         $seen = fn (User $user) => [($report = $this->report('assistance-payments', [], $user))['paid']['total'], $report['vouchers']['total'], count($report['deliveries']), $report['total'],
             $this->send($user, 'GET', "/assistance-requests/{$this->request->id}/distributions")->status()];
@@ -703,7 +703,8 @@ class ReportsTest extends PaymentTestCase
         $this->posted($box, 1000, '2026-06-16');
         foreach (range(1, 6) as $amount) {
             // Several on one day, saved in another order than their dates.
-            $this->give($amount, ['delivery_method' => $amount % 2 ? 'cash' : 'voucher', ...($amount % 2 ? ['account_id' => $box->id] : []), 'distributed_on' => '2026-06-'.(20 - $amount % 3)]);
+            $date = '2026-06-'.(20 - $amount % 3);
+            $amount % 2 ? $this->give($amount, ['delivery_method' => 'cash', 'account_id' => $box->id, 'distributed_on' => $date]) : $this->oldVoucher($amount, $date);
         }
         $this->spend($box, 7, '2026-06-17');
 
@@ -740,7 +741,7 @@ class ReportsTest extends PaymentTestCase
     public function test_queries_on_items_of_deliveries_name_the_tenant(): void
     {
         $this->begin();
-        $this->give(3, ['delivery_method' => 'voucher']);
+        $this->oldVoucher(3);
         $queries = [];
         DB::listen(function ($query) use (&$queries) {
             if (preg_match('/assistance_distribution_items" as "i"|from "assistance_distribution_items"/', $query->sql)) {

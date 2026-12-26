@@ -35,15 +35,20 @@ class SetupTest extends PaymentTestCase
     {
         $this->deliver($this->request, [$this->money->id => 100], ['distributed_on' => '2026-06-18']);
         $mistake = $this->deliver($this->request, [$this->money->id => 100], ['distributed_on' => '2026-06-19']);
-        // Neither goods nor vouchers are paid at the handover.
+        // Neither goods nor vouchers from before they had accounts are paid.
         $this->deliver($this->request, [$this->boxes->id => 1], ['distributed_on' => '2026-06-20']);
-        $this->deliver($this->request, [$this->money->id => 100], ['distributed_on' => '2026-06-20', 'delivery_method' => 'voucher']);
+        $this->oldVoucher(100);
+        // A later one needs a payment like all other money.
+        $voucher = $this->deliver($this->request, [$this->money->id => 100], ['distributed_on' => '2026-06-19', 'delivery_method' => 'voucher']);
 
         foreach (['2026-06-18', '2026-06-19'] as $start) {
             $this->assertInvalid('starts_on', fn () => $this->setUpFinance(['starts_on' => $start]));
             $this->assertSqlState('23514', fn () => $this->setUpDirectly($start));
         }
         $this->act(DistributionService::class, 'reverse', $this->admin, $mistake, ['reason' => 'x']);
+        $this->assertInvalid('starts_on', fn () => $this->setUpFinance(['starts_on' => '2026-06-19']));
+        $this->assertSqlState('23514', fn () => $this->setUpDirectly('2026-06-19'));
+        $this->act(DistributionService::class, 'reverse', $this->admin, $voucher, ['reason' => 'x']);
 
         $box = $this->account();
         $posted = $this->posted($box, 5, '2026-06-18');

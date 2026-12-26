@@ -12,7 +12,7 @@ reversals, 6C.0 closing of books, 6C.1 setup and payments of assistance, 6C.2 re
 | Who can use an account? | Those assigned to it, besides the permission and branch; or someone who oversees accounts |
 | Who posts? | Someone other than the recorder, except income at the counter and payments for deliveries |
 | Who reverses a delivery of money? | Someone other than the person who recorded it |
-| Vouchers? | They post no payment |
+| Vouchers? | At first they posted no payment. Since 2026-12-26 they are paid from an account that holds those bought in advance |
 | Cheques? | A method of delivery, paid when handed over |
 | Deliveries dated in closed books? | Refused |
 | Foreign currency? | Later; accounts are in the organization's currency |
@@ -61,20 +61,18 @@ were built last.
 - Setup accepts a mistake posted before the start if it was also corrected before the start. Refusing it would leave the
   organization without any possible start, because what is posted cannot be removed.
 - The reason for reversing a delivery stays with the delivery. Finance only sees that it was reversed.
-- `voucher` pays nothing, so it could be chosen to avoid a payment. The delivery then shows `no_payment`.
+- `voucher` paid nothing at first, so it could be chosen to avoid a payment. That is no longer possible.
 - The review of 6C.1 led to seven changes: recording a delivery from before the start again, corrected mistakes that no longer
   prevent an opening balance, no posting before the setup, a reserved category, a permission for vouchers, rules for cheques and
   opening balances, and a rollback that refuses before it changes anything.
 - Refunds stay final, with one exception, approved 2026-12-23: income from a refund of a delivery made before the start is
   corrected when that delivery is recorded again.
 - Corrections of what was posted earlier are possible before the setup, approved on the same day.
-- Vouchers are not linked to the expense that settles them. Reports show how much was handed out, not what is unsettled. A list of
-  unsettled vouchers needs a rule for how they are settled, which has not been decided.
 - A closing date alone cannot repeat an old report, because books can be opened again. A closing therefore records the last
   transaction number. Times would not do: a closing can begin before a posting that it then waits for.
 - Saving finished reports was left out. The same figures can be worked out again, and stored copies could disagree with them.
 - A statement needs permission for the account's balance and its transactions. `financial_reports.view` opens no account.
-- Vouchers count as reversed on the day of the reversal, because no payment gives another date.
+- Vouchers without a payment count as reversed on the day of the reversal, because no payment gives another date.
 - The review of 6C.2 found that times are not enough for deliveries either. They now record the closing before them and the day of
   their reversal. A `closing_id` is offered only if it repeats the report.
 - Approved 2026-12-26: views of statements and of single deliveries are logged. Statements show the number of the request also to people
@@ -82,4 +80,10 @@ were built last.
 - Approved on the same day: closing asks to confirm cashboxes and e-wallets that were below zero, instead of refusing, so that one old
   mistake does not hold up the organization. Setup asks to confirm a start more than a year ago. One cheque of any
   organization still prevents rolling back `2026_12_31_000004`: losing its number would be worse.
+- Approved on the same day: vouchers for money are bought in advance, never billed later. They are an account like a cashbox, not a
+  register of single vouchers, because accounts already have what is needed: two people, a limit, closing, statements and
+  reversals. Buying them is a transfer and handing them out is the expense; an accountant has yet to confirm this.
+- Vouchers handed out before that keep a mark, `before_voucher_accounts`, that only the migration sets. Their purchase was recorded in
+  another way, if at all, so paying them now would count them twice.
+- Vouchers dated on or after the start prevent a setup, like all other money, unless they have that mark.
 - What an account manager typed as an account number is shortened in the account's history as well.

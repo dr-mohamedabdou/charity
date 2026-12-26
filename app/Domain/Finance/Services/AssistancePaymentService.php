@@ -2,10 +2,10 @@
 
 namespace App\Domain\Finance\Services;
 
-use App\Domain\Assistance\Models\AssistanceRequestItem;
 use App\Domain\Assistance\Models\Distribution;
 use App\Domain\Assistance\Models\DistributionItem;
 use App\Domain\Assistance\Quantity;
+use App\Domain\Finance\AccountType;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialClosing;
 use App\Domain\Finance\Models\FinancialSetup;
@@ -43,19 +43,13 @@ class AssistancePaymentService extends TransactionService
         return $setup;
     }
 
-    /** Goods never are, and vouchers when they are bought or settled. */
-    public static function isPaidAtHandover(string $kind, string $method): bool
-    {
-        return $kind === AssistanceRequestItem::MONEY && $method !== 'voucher';
-    }
-
     public function ensureOpen(string $date): void
     {
         $closed = FinancialClosing::closedThrough();
         $this->ensure($closed === null || $date > $closed, 'distributed_on', "The books are closed through {$closed}. Money is only delivered after that.");
     }
 
-    /** A voucher is not paid from an account, so the right to spend is checked where the family or beneficiary is. */
+    /** Also when nothing is paid, so the right to spend is checked where the family or beneficiary is. */
     public function authorizeVoucher(User $actor, BranchScoped $subject): void
     {
         Gate::forUser($actor)->authorize(self::PAY, $subject);
@@ -87,7 +81,7 @@ class AssistancePaymentService extends TransactionService
     /** What must be said to reverse a delivery of money, for reversing it with undo(). */
     public function reversalInput(FinancialSetup $setup, Distribution $distribution, array $attributes): array
     {
-        $isPaid = self::isPaidAtHandover($distribution->kind, $distribution->delivery_method);
+        $isPaid = $distribution->isPaidAtHandover();
         $isRefund = $isPaid && ($attributes['kind'] ?? null) === ReversalKind::Refund->value;
         $start = $setup->starts_on->toDateString();
         $made = $distribution->distributed_on->toDateString();
@@ -118,6 +112,8 @@ class AssistancePaymentService extends TransactionService
         $accounts = $this->lockAccounts($actor, ReversalService::REVERSE, array_values(array_unique(array_filter([$target, $payment?->source_account_id]))))->keyBy('id');
         $this->ensure($accounts[$target]->is_active, 'account_id', 'This account is not active. Reactivate it first.');
         $this->ensureBranch($accounts[$target], $distribution);
+        $this->ensure(($accounts[$target]->type === AccountType::Voucher) === ($distribution->delivery_method === 'voucher'),
+            'account_id', 'Vouchers come back to an account for vouchers, and money to another one.');
 
         return [$accounts[$target]];
     }
