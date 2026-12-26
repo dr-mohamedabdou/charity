@@ -354,9 +354,9 @@ stop a delivery. Whatever is still needed is written as a new request.
 
 **The application does not know that a new request replaces an old one**, so an author of the old one could approve it. Before
 the new one is submitted, record everyone who started, edited or submitted the old one as an editor of the new one, with the
-SQL of step 3 and the ID of the new request. The database names them in `assistance_requests.created_by_user_id`,
-`assistance_request_revisions.submitted_by_user_id` and `assistance_request_editors`. Where `edits_unknown` is true, someone
-may be missing there: ask the organization who else worked on the old one.
+SQL of step 3 and the ID of the new request. The query in step 6.2 of [going back to a backup](#going-back-to-a-backup) names
+those whom the database knows. Where `edits_unknown` is true, the log may miss some too: ask the organization who else worked on
+the old one.
 
 #### After every reversal
 
@@ -667,9 +667,26 @@ submitted again. Otherwise that person could approve their own content. The comp
   Someone who has no account now cannot be recorded, and cannot decide either. If they get one later, record them before they
   can sign in.
 - **If a request is written again as a new one**, for whatever reason, record everyone who started, edited or submitted the old
-  one as an editor of the new one, before it is submitted. Step 6 of the
-  [requests from before](#requests-from-before-the-sixth-migration) says where their IDs are. If the old request exists only in
-  the old database, look there. The comparison cannot show if you forget this, because the new request has another ID.
+  one as an editor of the new one, before it is submitted. The comparison cannot show if you forget this, because the new
+  request has another ID. This names those whom the database knows. Run it as the owner role, or as the administrator in the old
+  database if the old request exists only there:
+
+  ```sql
+  BEGIN;
+  SELECT set_config('app.current_tenant_id', '<organization ID>', true);
+
+  SELECT created_by_user_id AS author FROM assistance_requests WHERE id = '<old request ID>'
+  UNION SELECT submitted_by_user_id FROM assistance_request_revisions
+      WHERE assistance_request_id = '<old request ID>' AND submitted_by_user_id IS NOT NULL
+  UNION SELECT user_id FROM assistance_request_editors WHERE assistance_request_id = '<old request ID>';
+
+  ROLLBACK;
+  ```
+
+  It names at least the person who started the request. If it names nobody, one of the IDs or the database is wrong. It does not
+  name editors whom nobody recorded, so also look for the `assistance_request.updated` lines of the old request in the log. If
+  the old database has no `assistance_request_editors`, leave out the last `UNION` line and put a `;` after the one before it:
+  then only the log names editors.
 
 Look up what the log does not say, such as quantities, recipients and reasons, in the old database with the `entity_id`.
 Sometimes a line cannot be repeated:
@@ -680,7 +697,8 @@ Sometimes a line cannot be repeated:
   lines were repeated: do the same. Do not have a request approved just to record a delivery. Still go through its later lines,
   because a smaller delivery may be accepted. **After its last line, withdraw the request, or close it if it is `approved`.**
   Not before: then its later deliveries could no longer be recorded. Keep a list of these requests: one that stays open can be
-  approved later and delivered a second time. Whatever is still needed is written as a new request.
+  approved later and delivered a second time. If something was delivered on one that you close, note it for the
+  list of step 5, as described in 6.4. Whatever is still needed is written as a new request.
 - Someone who did it then may no longer do it: another person who may does it now.
 
 *6.3 Deal with the doubtful requests.* Only now do step 6 of the
@@ -747,7 +765,8 @@ restored one. What you closed or withdrew in 6.2 and 6.3 differs too, and so doe
   person who entered it again. Someone who was added again has a line with `<` for the old ID and one with `>` for the new one.
 - `decision` shows each decision with the quantities that it lowered, but not who took it. If a lowered quantity is missing in
   a request under review, more can be approved than before: have that request returned, submitted and decided again. If it is
-  already `approved`, it can no longer be returned: close it, and whatever is still needed is written as a new request.
+  already `approved`, it can no longer be returned: close it, and whatever is still needed is written as a new request. If it is
+  `completed`, tell the organization.
 
 This comparison also works where the log is incomplete, but **no difference does not mean that nothing is missing**. It does
 not show passwords, who received something and when, how often the same amount was delivered and reversed, the content of
@@ -758,14 +777,23 @@ the organizations have to check their own records of deliveries.
 **Then look for authors who have already decided.** Recording someone does not undo what they approved before, and afterwards
 the comparison shows no difference. So once everyone is recorded, always list the requests again with step 2 of the
 [requests from before](#requests-from-before-the-sixth-migration), also if there was nothing to compare. Where
-`decided_by_author` is true and the request was not dealt with in 6.3:
+`decided_by_author` is true, do the following, also if the request was already returned or submitted again in 6.3. Leave out
+only what the organization decided in 6.3 to leave as it is. If `decided_by_author` was still false then, ask it again.
 
 - `in_review`: have the approver of the present step return it. Then it is submitted and decided again, by others. Or withdraw it.
 - `approved`: close it, so that nothing more is delivered. Whatever is still needed is written as a new request.
-- `completed` or `closed`: tell the organization, and add the request to the list of step 5, because
-  [every reversal](#after-every-reversal) opens it again.
+- `completed` or `closed`: tell the organization.
 
-List them once more: only requests that are `completed` or `closed`, or that were left as they are in 6.3, may still be true.
+List them once more: only requests that are `completed` or `closed`, or that the organization decided to leave as they are,
+may still be true.
+
+**Then add to the list of step 5** every `completed` or `closed` request on which something was delivered and
+
+- which one of its own authors approved, or where a lowered quantity was missing, or
+- which you closed because a delivery could not be recorded.
+
+A reversal opens them again, and then everything not delivered can be paid. So do what
+[After every reversal](#after-every-reversal) says for all of them, whatever their two columns say.
 
 *6.5 Tell the organization* which requests, edits and decisions are gone, and which lines were left as explained. Request
 numbers given out since the backup are given out again, so an old printout may name another request.
