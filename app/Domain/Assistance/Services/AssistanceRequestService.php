@@ -8,6 +8,7 @@ use App\Domain\Approvals\Models\ApprovalWorkflow;
 use App\Domain\Assistance\Models\AssistanceRequest;
 use App\Domain\Assistance\Models\AssistanceRequestItem;
 use App\Domain\Assistance\Models\AssistanceRequestRevision;
+use App\Domain\Assistance\Models\RequestEditor;
 use App\Domain\Assistance\Quantity;
 use App\Domain\Assistance\RequestStatus;
 use App\Domain\Identity\Models\User;
@@ -56,6 +57,11 @@ class AssistanceRequestService extends RequestService
             }
 
             $this->writeRevision($request->latestRevision(), $data);
+
+            if ($request->editors()->where('user_id', $actor->id)->doesntExist()) {
+                (new RequestEditor)->forceFill(['assistance_request_id' => $request->id, 'user_id' => $actor->id])->save();
+            }
+
             $this->record('assistance_request.updated', $actor, $request, ['fields' => array_keys($data)]);
 
             return $request;

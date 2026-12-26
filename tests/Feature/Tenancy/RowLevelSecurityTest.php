@@ -37,7 +37,7 @@ class RowLevelSecurityTest extends TenancyTestCase
             'approval_workflow_versions', 'approval_workflows', 'assessment_criteria',
             'assessment_criterion_versions', 'assessment_values', 'assistance_allocation_releases', 'assistance_allocations',
             'assistance_approved_items', 'assistance_distribution_items', 'assistance_distributions',
-            'assistance_request_closures', 'assistance_request_items', 'assistance_request_revisions', 'assistance_requests', 'assistance_types',
+            'assistance_request_closures', 'assistance_request_editors', 'assistance_request_items', 'assistance_request_revisions', 'assistance_requests', 'assistance_types',
             'beneficiaries', 'beneficiary_classification_assignments', 'beneficiary_classifications',
             'beneficiary_contacts', 'branches', 'eligibility_history', 'families', 'family_members', 'permissions',
             'role_permissions', 'roles', 'social_assessments', 'tenant_settings', 'tenants', 'user_branch_access',

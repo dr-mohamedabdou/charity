@@ -35,9 +35,8 @@ class ApprovalService extends RequestService
     /** Requests waiting for a decision that this user may take. */
     public function pendingFor(User $user): Builder
     {
-        return AssistanceRequest::where('status', RequestStatus::InReview)->whereHas('approvals', fn (Builder $approval) => $approval
+        return AssistanceRequest::where('status', RequestStatus::InReview)->notWrittenBy($user)->whereHas('approvals', fn (Builder $approval) => $approval
             ->where('status', ApprovalStatus::InProgress)
-            ->where('submitted_by_user_id', '<>', $user->id)
             ->whereHas('currentStep', fn (Builder $step) => $step->whereIn('role_id', $this->access->activeRoleIds($user)))
             ->whereDoesntHave('actions', fn (Builder $action) => $action->where('actor_user_id', $user->id)));
     }
@@ -101,7 +100,7 @@ class ApprovalService extends RequestService
     {
         $message = match (true) {
             ! in_array($step->role_id, $this->access->activeRoleIds($actor), true) => 'This step belongs to another role.',
-            $approval->submitted_by_user_id === $actor->id => 'You cannot decide on a request that you submitted.',
+            AssistanceRequest::whereKey($approval->assistance_request_id)->notWrittenBy($actor)->doesntExist() => 'You cannot decide on a request that you wrote, edited or submitted.',
             $approval->actions()->where('actor_user_id', $actor->id)->exists() => 'You have already decided a step of this request.',
             default => null,
         };

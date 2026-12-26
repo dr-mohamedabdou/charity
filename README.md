@@ -14,3 +14,4 @@ assessments, classifications, eligibility, assistance requests, approvals and di
 - [Social assessments, classifications and eligibility](docs/social-assessments.md)
 - [Assistance and approvals](docs/assistance.md)
 - [Architecture documents](docs/architecture/README.md)
+- [Required before go-live](docs/implementation/pre-go-live-requirements.md)

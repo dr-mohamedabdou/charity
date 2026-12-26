@@ -18,6 +18,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
         'approval_workflows', 'approval_workflow_versions', 'approval_workflow_steps', 'assistance_requests', 'assistance_request_revisions',
         'assistance_request_items', 'approval_requests', 'approval_actions', 'approval_action_items', 'assistance_approved_items',
         'assistance_allocations', 'assistance_allocation_releases', 'assistance_distributions', 'assistance_distribution_items', 'assistance_request_closures',
+        'assistance_request_editors',
     ];
 
     /** Rows of tenants A and B by table; "first" and "second" steps, and the people involved. */
@@ -63,6 +64,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             }
 
             $request = $add('assistance_requests', ['family_id' => $familyId, 'beneficiary_id' => null, 'assistance_type_id' => $type, 'assistance_type_name' => 'n', 'created_by_user_id' => $people['submitter']]);
+            $add('assistance_request_editors', ['assistance_request_id' => $request, 'user_id' => $people['submitter']]);
             $revision = $add('assistance_request_revisions', ['assistance_request_id' => $request, 'assistance_type_id' => $type, 'family_id' => $familyId, 'beneficiary_id' => null, 'revision_number' => 1, 'reason' => 'r', 'eligibility_decision_id' => $eligibility]);
             $item = $add('assistance_request_items', ['revision_id' => $revision, 'line_number' => 1, 'kind' => 'money', 'description' => null, 'quantity' => 10, 'unit' => 'EGP']);
             if (in_array($until, ['workflow', 'draft'], true)) {
@@ -161,6 +163,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             'approval_workflow_steps' => ['workflow_version_id > approval_workflow_versions', 'role_id > roles'],
             'assistance_requests' => ['branch_id > branches', 'family_id > families', 'beneficiary_id > beneficiaries', 'assistance_type_id > assistance_types', 'created_by_user_id > users'],
             'assistance_request_closures' => ['assistance_request_id > assistance_requests', 'closed_by_user_id > users'],
+            'assistance_request_editors' => ['assistance_request_id > assistance_requests', 'user_id > users'],
             'assistance_allocation_releases' => ['allocation_id, assistance_request_id > assistance_allocations', 'released_by_user_id > users'],
             'assistance_request_revisions' => [
                 'assistance_request_id, assistance_type_id > assistance_requests', 'assistance_request_id, family_id > assistance_requests', 'assistance_request_id, beneficiary_id > assistance_requests',
@@ -255,7 +258,6 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             ['assistance_request_items', [...$item, 'estimated_unit_value' => 1]],
             ['assistance_request_items', [...$item, ...$kind, 'description' => null]],
             ['assistance_request_items', [...$item, ...$kind, 'estimated_unit_value' => -1]],
-            ['approval_actions', $this->action($review, ['actor_user_id' => $review['people']['submitter']])],
             ['approval_actions', $this->action($review, ['action' => 'x', 'comment' => 'c'])],
             ['approval_actions', $this->action($review, ['action' => 'return'])],
             ['approval_actions', $this->action($review, ['action' => 'reject'])],
@@ -315,6 +317,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             ['assistance_requests', $person],
             ['assistance_request_revisions', $review['assistance_request_revisions']],
             ['assistance_request_revisions', [...$draft['assistance_request_revisions'], 'revision_number' => 2]],
+            ['assistance_request_editors', $draft['assistance_request_editors']],
             ['assistance_request_items', $draft['assistance_request_items']],
             ['approval_requests', $review['approval_requests']],
             ['approval_requests', $decided['approval_requests']],
@@ -374,6 +377,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             ['approval_requests', [...$approval, 'tenant_id' => $this->tenantA->id, 'workflow_version_id' => $workflow['approval_workflow_versions']['id'], 'current_step_id' => $workflow['approval_workflow_steps']['id']]],
             // Steps in order; nothing after the end.
             ['approval_actions', $this->action($review, ['step_id' => $review['second_step']['id']])],
+            ['approval_actions', $this->action($review, ['actor_user_id' => $review['people']['submitter']])],
             ['approval_actions', $this->action($this->a, ['actor_user_id' => $this->admin->id])],
             ['assistance_approved_items', $this->approvedItem($review)],
             ['assistance_allocations', [...$this->a['assistance_allocations'], 'client_reference' => Str::uuid(), 'assistance_request_id' => $review['assistance_requests']['id']]],
@@ -411,6 +415,38 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             DB::table('assistance_distributions')->where('id', $delivery['id'])->update($this->reversal());
             DB::table('assistance_distribution_items')->insert([...$this->a['assistance_distribution_items'], 'id' => Str::uuid(), 'distribution_id' => $delivery['id'], 'quantity' => 1]);
         }));
+    }
+
+    /** The application checks this too; here PostgreSQL has to refuse on its own. */
+    public function test_nothing_is_allocated_or_delivered_once_a_request_has_ended(): void
+    {
+        $request = $this->a['assistance_requests']['id'];
+        $write = fn (string $table, string $status) => $this->inTenantA(function () use ($table, $status, $request) {
+            if ($status === 'closed') {
+                DB::table('assistance_request_closures')->insert([...$this->a['assistance_request_closures'], 'id' => (string) Str::uuid()]);
+            }
+            $this->assertSame(1, DB::table('assistance_requests')->where('id', $request)->update(['status' => $status]));
+            $changes = $table === 'assistance_allocations' ? ['quantity' => 1] : [];
+
+            return DB::table($table)->insert([...$this->a[$table], 'id' => (string) Str::uuid(), 'client_reference' => Str::uuid(), ...$changes]);
+        });
+
+        foreach (['assistance_allocations', 'assistance_distributions'] as $table) {
+            foreach (['completed', 'closed'] as $status) {
+                try {
+                    $write($table, $status)();
+                } catch (QueryException $e) {
+                    $this->assertStringContainsString("\"{$table}_need_approval\"", $e->getMessage());
+
+                    continue;
+                }
+
+                $this->fail("{$table}: accepted for a request that is {$status}.");
+            }
+
+            // The same row is right as long as the request is approved.
+            $this->assertTrue($write($table, 'approved')());
+        }
     }
 
     public function test_history_cannot_be_rewritten(): void
@@ -503,6 +539,19 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
         // Anything else about the organization, and one without requests, can change.
         $this->assertSame(1, $this->owner()->table('tenants')->where('id', $this->tenantA->id)->update(['name' => 'Renamed']));
         $this->assertSame(1, $change($this->createTenant('charity-new')));
+    }
+
+    public function test_a_submitter_cannot_decide_whatever_the_role(): void
+    {
+        // The policies are for the runtime role; the owner role meets the check constraint behind them.
+        $review = $this->another('review');
+        $decide = fn (string $person) => $this->owner()->transaction(function ($owner) use ($review, $person) {
+            $owner->select("select set_config('app.current_tenant_id', ?, true)", [$this->tenantA->id]);
+
+            return $owner->table('approval_actions')->insert($this->action($review, ['actor_user_id' => $review['people'][$person]]));
+        });
+        $this->assertSqlState(self::CHECK, fn () => $decide('submitter'));
+        $this->assertTrue($decide('first'));
     }
 
     public function test_the_functions_that_write_totals_are_safe(): void
