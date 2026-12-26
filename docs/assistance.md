@@ -352,6 +352,12 @@ An approval counts as unproven where `edits_unknown` is true, even if `decided_b
 which of its `approved`, `completed` and `closed` requests are concerned: the application does not mark them, and does not
 stop a delivery. Whatever is still needed is written as a new request.
 
+**The application does not know that a new request replaces an old one**, so an author of the old one could approve it. Before
+the new one is submitted, record everyone who started, edited or submitted the old one as an editor of the new one, with the
+SQL of step 3 and the ID of the new request. The database names them in `assistance_requests.created_by_user_id`,
+`assistance_request_revisions.submitted_by_user_id` and `assistance_request_editors`. Where `edits_unknown` is true, someone
+may be missing there: ask the organization who else worked on the old one.
+
 #### After every reversal
 
 **The application does not enforce this.** Reversing any delivery of a `completed` or `closed` request opens it again: its
@@ -597,7 +603,8 @@ email address was changed), `user.role_revoked`, `user.branch_revoked`, `user.or
 deactivate someone who was activated again later (`user.reactivated`). Look up the result in the old database. What was given
 since the backup (`user.created`, `user.administrator_provisioned`, `role.created`, `user.role_assigned`,
 `user.branch_granted`, `user.organization_access_granted`) is gone too: give it again only if the organization confirms it.
-Give a new role the same code as before; a changed workflow may need it.
+Give a new role the same code as before; a changed workflow may need it. A person who is added again gets a new ID, so note
+which one belongs to the old ID.
 
 There is no screen for this. Someone who can run code on a server with the installed application does it in the name of an
 administrator of that organization, with the services in
@@ -656,17 +663,24 @@ application then records only the person who enters it. So for each `.updated` a
 with the SQL of step 3 of the [requests from before](#requests-from-before-the-sixth-migration), before the request is
 submitted again. Otherwise that person could approve their own content. The comparison below shows whom you forgot.
 
+- **A person who was added again in 6.1 has a new ID: record that one.** With the old ID, the SQL ends with a foreign key error.
+  Someone who has no account now cannot be recorded, and cannot decide either. If they get one later, record them before they
+  can sign in.
+- **If a request is written again as a new one**, for whatever reason, record everyone who started, edited or submitted the old
+  one as an editor of the new one, before it is submitted. Step 6 of the
+  [requests from before](#requests-from-before-the-sixth-migration) says where their IDs are. If the old request exists only in
+  the old database, look there. The comparison cannot show if you forget this, because the new request has another ID.
+
 Look up what the log does not say, such as quantities, recipients and reasons, in the old database with the `entity_id`.
 Sometimes a line cannot be repeated:
 
 - **The request does not exist**, because it was made after the backup: all its lines are lost. If something was delivered on
-  it, write down what, tell the organization, and make sure that nobody delivers it again on a new request. If the request
-  itself is written again, record everyone who started, edited or submitted the old one as an editor of the new one, before it
-  is submitted. The comparison cannot show if you forget this, because the new request has another ID.
+  it, write down what, tell the organization, and make sure that nobody delivers it again on a new request.
 - **The request has not been approved again**, or the application refuses a delivery for another reason, although all earlier
-  lines were repeated: do the same. Do not have a request approved just to record a delivery. **Then withdraw the request, or
-  close it if it is `approved`.** If it stays open, it can be approved later and delivered a second time. Whatever is still
-  needed is written as a new request.
+  lines were repeated: do the same. Do not have a request approved just to record a delivery. Still go through its later lines,
+  because a smaller delivery may be accepted. **After its last line, withdraw the request, or close it if it is `approved`.**
+  Not before: then its later deliveries could no longer be recorded. Keep a list of these requests: one that stays open can be
+  approved later and delivered a second time. Whatever is still needed is written as a new request.
 - Someone who did it then may no longer do it: another person who may does it now.
 
 *6.3 Deal with the doubtful requests.* Only now do step 6 of the
@@ -728,16 +742,30 @@ restored one. What you closed or withdrew in 6.2 and 6.3 differs too, and so doe
 
 - `support` shows how much of each item was delivered and is still allocated. If less was delivered now than before, a delivery
   is missing and can go out twice.
-- `author` shows who may not decide on a request. A line with `<` is somebody who could now approve their own content: record
-  them as an editor. A line with `>` is usually the person who entered it again.
+- `author` shows who may not decide on a request. A line with `<` is somebody who could now approve their own content, or has
+  done so already: record them as an editor, then look for such approvals as described below. A line with `>` is usually the
+  person who entered it again. Someone who was added again has a line with `<` for the old ID and one with `>` for the new one.
 - `decision` shows each decision with the quantities that it lowered, but not who took it. If a lowered quantity is missing in
-  a request under review, more can be approved than before: have that request returned, submitted and decided again.
+  a request under review, more can be approved than before: have that request returned, submitted and decided again. If it is
+  already `approved`, it can no longer be returned: close it, and whatever is still needed is written as a new request.
 
 This comparison also works where the log is incomplete, but **no difference does not mean that nothing is missing**. It does
 not show passwords, who received something and when, how often the same amount was delivered and reversed, the content of
 requests, contacts, assessments, classifications, names, who wrote a request that was written again as a new one, or lines that
 were wrong in the old database already. If the old database cannot be read, there is no comparison: only the logs are left, and
 the organizations have to check their own records of deliveries.
+
+**Then look for authors who have already decided.** Recording someone does not undo what they approved before, and afterwards
+the comparison shows no difference. So once everyone is recorded, always list the requests again with step 2 of the
+[requests from before](#requests-from-before-the-sixth-migration), also if there was nothing to compare. Where
+`decided_by_author` is true and the request was not dealt with in 6.3:
+
+- `in_review`: have the approver of the present step return it. Then it is submitted and decided again, by others. Or withdraw it.
+- `approved`: close it, so that nothing more is delivered. Whatever is still needed is written as a new request.
+- `completed` or `closed`: tell the organization, and add the request to the list of step 5, because
+  [every reversal](#after-every-reversal) opens it again.
+
+List them once more: only requests that are `completed` or `closed`, or that were left as they are in 6.3, may still be true.
 
 *6.5 Tell the organization* which requests, edits and decisions are gone, and which lines were left as explained. Request
 numbers given out since the backup are given out again, so an old printout may name another request.
