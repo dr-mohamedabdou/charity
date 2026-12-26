@@ -99,6 +99,8 @@ return [
             'search_path' => 'public',
             // Laravel stores timestamps without an offset, so the session must be UTC.
             'timezone' => 'UTC',
+            // PostgreSQL refuses to post money at any other, which a server may have as its default.
+            'isolation_level' => 'read committed',
             'sslmode' => env('DB_SSLMODE', 'prefer'),
         ],
 

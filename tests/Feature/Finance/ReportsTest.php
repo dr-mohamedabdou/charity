@@ -647,6 +647,38 @@ class ReportsTest extends PaymentTestCase
         $this->assertSame([['10.00', '3.00', 0, 0, 403], ['0.00', '0.00', 0, 0, 200], ['10.00', '3.00', 2, 2, 200], ['10.00', '3.00', 2, 2, 200]], array_map($seen, [$near, $far, $both, $this->admin]));
     }
 
+    public function test_views_of_single_movements_are_logged_without_what_they_show(): void
+    {
+        $this->begin();
+        $box = $this->account('BOX', 7654);
+        $this->give(321, ['delivery_method' => 'cash', 'account_id' => $box->id, 'distributed_on' => '2026-06-19']);
+        $grants = ['financial_accounts.view_balances', 'financial_accounts.oversee', 'financial_transactions.view', 'financial_reports.view'];
+        $reader = $this->createUser($this->tenantA, 'reader@a.test', $grants, ['A1']);
+        $this->securityLog->clear();
+
+        // Totals alone are not logged, nor is what was refused.
+        foreach (['balances', 'income', 'expenses', 'summary', 'assistance-payments'] as $name) {
+            $this->report($name, $name === 'balances' ? [] : self::ALL, $reader);
+        }
+        $this->getStatement($box->id, self::ALL, $this->reverser)->assertForbidden();
+        $this->getStatement($box->id, [...self::ALL, 'page' => 0], $reader)->assertUnprocessable();
+        $this->assertSame([], array_values(array_filter($this->loggedEvents(), fn ($event) => str_ends_with($event, '_viewed'))));
+
+        $this->securityLog->clear();
+        $this->statement($box, [...self::ALL, 'page' => 2], $reader);
+        $this->statement($box);
+        $this->report('assistance-payments', [...self::ALL, 'branch_id' => $this->branches['A1']]);
+        $views = array_map(fn ($record) => [$record->message, $record->context], $this->securityLog->getRecords());
+        $of = fn (User $user, array $details) => ['tenant_id' => $this->tenantA->id, 'actor_id' => $user->id, ...$details];
+        $period = [...self::ALL, 'page' => 1, 'per_page' => 500, 'closing_id' => null];
+        $statement = ['entity_type' => 'financial_account', 'entity_id' => $box->id, ...$period];
+        $this->assertEquals([
+            ['financial_account.statement_viewed', $of($reader, [...$statement, 'page' => 2, 'with_names' => false])],
+            ['financial_account.statement_viewed', $of($this->admin, [...$statement, 'with_names' => true])],
+            ['financial_report.deliveries_viewed', $of($this->admin, ['entity_type' => 'financial_report', 'entity_id' => null, ...$period, 'branch_id' => $this->branches['A1']])],
+        ], $views);
+    }
+
     public function test_a_report_says_what_its_totals_cover(): void
     {
         $this->begin();

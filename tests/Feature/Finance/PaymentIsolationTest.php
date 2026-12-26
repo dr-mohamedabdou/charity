@@ -104,6 +104,19 @@ class PaymentIsolationTest extends PaymentTestCase
         }
     }
 
+    public function test_the_application_does_not_depend_on_the_default_of_the_server(): void
+    {
+        putenv('PGOPTIONS=-c default_transaction_isolation=serializable');
+        try {
+            DB::purge();
+            $this->assertSame('serializable', DB::scalar('select reset_val from pg_settings where name = ?', ['default_transaction_isolation']));
+            $this->assertSame('read committed', $this->withDatabaseTenant($this->tenantA, fn () => DB::scalar("select current_setting('transaction_isolation')")));
+        } finally {
+            putenv('PGOPTIONS');
+            DB::purge();
+        }
+    }
+
     public function test_a_delivery_is_paid_once_and_only_with_it(): void
     {
         $earlier = $this->withDatabaseTenant($this->tenantA, fn () => $this->insertDelivery(['distributed_on' => '2026-06-17']));

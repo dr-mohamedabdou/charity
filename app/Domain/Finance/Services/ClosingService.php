@@ -8,6 +8,7 @@ use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\TransactionStatus;
 use App\Domain\Identity\Models\User;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
@@ -34,6 +35,7 @@ class ClosingService extends FinanceService
             ])->validate()['closed_through'];
 
             $this->ensureDraftsAreKnown($attributes, $through);
+            $this->ensureNegativeAccountsAreKnown($attributes, $present, $through);
 
             return ['closed_through' => $through];
         });
@@ -87,6 +89,30 @@ class ClosingService extends FinanceService
         $drafts = FinancialTransaction::where('status', TransactionStatus::Draft)->where('transaction_date', '<=', $through)->count();
         $known = Validator::make($attributes, ['pending_drafts' => ['nullable', 'integer']])->validate()['pending_drafts'] ?? 0;
         $this->ensure((int) $known === $drafts, 'pending_drafts', "Drafts dated in this period: {$drafts}. Have them posted or cancelled first, or confirm this number to close anyway.");
+    }
+
+    /**
+     * Only the present balance is checked when something is posted. Nobody can have held less than nothing, so
+     * if an account did at the end of a day, a date is wrong. A bank account may be overdrawn, and is left out.
+     */
+    private function ensureNegativeAccountsAreKnown(array $attributes, ?string $present, string $through): void
+    {
+        $firstDay = $present === null ? null : Date::parse($present)->addDay()->toDateString();
+        $negative = DB::select(<<<'SQL'
+            select a.code, min(greatest(d.day, ?::date)) as day
+            from (
+                select financial_account_id, transaction_date as day,
+                    sum(sum(change)) over (partition by financial_account_id order by transaction_date) as balance,
+                    lead(transaction_date) over (partition by financial_account_id order by transaction_date) as next_day
+                from financial_movements where tenant_id = ? group by financial_account_id, transaction_date
+            ) d join financial_accounts a on a.tenant_id = ? and a.id = d.financial_account_id
+            where a.type <> 'bank' and d.balance < 0 and d.day <= ? and (d.next_day is null or ?::date is null or d.next_day > ?::date)
+            group by a.code order by a.code
+            SQL, [$firstDay, $this->context->id(), $this->context->id(), $through, $firstDay, $firstDay]);
+        $known = Validator::make($attributes, ['negative_accounts' => ['nullable', 'integer']])->validate()['negative_accounts'] ?? 0;
+        $list = implode(', ', array_map(fn (object $account) => "{$account->code} on {$account->day}", $negative));
+        $this->ensure((int) $known === count($negative), 'negative_accounts', $negative === [] ? 'No account was below zero in this period.'
+            : 'Accounts below zero in this period: '.count($negative)." ({$list}). Correct the dates first, or confirm this number to close anyway.");
     }
 
     /** Closing affects every branch, so it needs organization-wide access as well. */

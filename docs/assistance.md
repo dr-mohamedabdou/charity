@@ -32,7 +32,7 @@ draft ──► in_review ──► approved ──► completed   everything ap
 - Submitting fixes what was asked as a **revision** and gives the request its number. If it is returned, a copy can be
   edited and submitted again; the earlier revision stays as it was.
 - An archived family or beneficiary can only have requests rejected, withdrawn or closed, allocations released and
-  deliveries reversed.
+  deliveries reversed. To record a delivery again after reversing it by mistake, restore the family or beneficiary first.
 - Deactivating a type stops new requests and submissions. Requests under review or approved continue.
 
 **Eligibility** must be current when the request is submitted and again at the final approval. After that, expiry

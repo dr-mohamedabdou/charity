@@ -87,6 +87,9 @@ posted with a date in closed books, so the balances of those days no longer chan
 - **Drafts:** one dated in the closed period can no longer be posted. Closing is refused until the number of such drafts is
   sent as `pending_drafts`, so nobody closes without knowing. Their recorders can then change the date or cancel them; a
   draft reversal is cancelled and recorded again.
+- **Below zero:** only the present balance is checked when something is posted, so a backdated payment can leave an account below
+  zero on a past day. For a cashbox or e-wallet that means a wrong date. Closing names each such account with its first such
+  day in the period, without amounts, and is refused until their number is sent as `negative_accounts`.
 - Replacing an opening balance that lies in closed books means opening them first, because it must stay before all other
   transactions.
 - Accounts, assignments and categories can still be changed. Renaming a category renames it for the past as well.
@@ -111,6 +114,7 @@ own transactions would count twice.
 - The books are closed through the day before, and can never be opened further back.
 - It is refused if money was delivered on or after the start (choose a later one), or if transactions were posted before it,
   except mistakes that were corrected before it as well. Those do not prevent an opening balance either. Drafts before the start are confirmed with `pending_drafts`.
+- A start more than a year ago has to be sent a second time, as `starts_on_confirmation`, because it cannot be changed.
 - The two categories cannot be deactivated afterwards. Only deliveries use the one for assistance; expenses entered by hand need
   another, so that the same assistance is not paid twice.
 - A delivery from before the start that was forgotten cannot be added. A wrong one can be [recorded again](#mistakes-from-before-the-start).
@@ -145,6 +149,7 @@ at all**: one posted expense with the amount, date, method and branch of the del
 - For a delivery made before the start, a `correction` moves no money. A `refund` needs an `account_id` and is recorded as income,
   unless `returned_on` is before the start: the opening balances hold that money, so it names no account and moves nothing.
   If only a part came back, record it as ordinary income instead.
+- A delivery for an archived family or beneficiary can be reversed, but only recorded again after restoring them.
 - The payment itself cannot be reversed, edited or cancelled under `/financial-transactions`.
 - Money taken from the wrong account is moved with a transfer.
 
@@ -225,6 +230,9 @@ closed once more. Keep it with every report that is handed on.
 - What a person sees also depends on their present branches, accounts and permissions.
 - Closings made before this version did not record what they covered. Their days are closed, but `closing_id` is null.
 
+Whoever opens a statement or the list of single deliveries is [logged](#security-log), with the account, the period and whether names
+were included. Totals are not logged, and neither are the list of transactions and what a report showed.
+
 Every report is read from a single moment, so its parts fit together while others post. Its routes use `tenant:snapshot`, a
 read-only transaction at `REPEATABLE READ`; `ReportService` refuses to run without it.
 
@@ -272,7 +280,7 @@ Besides row-level security, forced on all seven tables:
 | No overspending, one opening balance and nothing before it, active accounts only | Trigger that locks the accounts. It can wait until two postings are both done, but never be skipped |
 | An account ends only when empty and without drafts | Trigger |
 | Nothing is posted in closed books; a posting and a closing wait for each other | Trigger with a shared lock |
-| Posting, closing and ending an account are refused at any isolation level but `READ COMMITTED`, at which the checks above are certain | Trigger |
+| Posting, closing and ending an account are refused at any isolation level but `READ COMMITTED`, at which the checks above are certain | Trigger. The application always asks for this level |
 | Only past days are closed; opening again has a reason; no closing is changed or deleted | Trigger, column privileges |
 | A closing records the last transaction number, after waiting for all postings that had begun | Trigger |
 | A delivery of money records the last closing before it, and the day of its reversal, which must be open | Trigger, column privileges |
@@ -317,7 +325,7 @@ names; all other permissions and assignments are enforced by the application, li
 
 `financial_account.` `created`, `changed`, `deactivated`, `reactivated`, `assigned`, `unassigned`; `financial_category.`
 `created`, `updated`; `financial_transaction.` `recorded`, `reversal_recorded`, `updated`, `posted`, `cancelled`; `financial_closing.` `closed`, `reopened`;
-`financial_setup.completed`. Entries hold IDs and field names:
+`financial_setup.completed`. For views: `financial_account.statement_viewed`, `financial_report.deliveries_viewed`. Entries hold IDs and field names:
 never amounts, names, reasons or account numbers.
 
 ## Simultaneous work
@@ -351,7 +359,8 @@ leaves out. What is made again has a new ID, so note which one belongs to the ol
 | `financial_transaction.recorded`, `.updated`, `.reversal_recorded` | Nothing yet: wait for `posted` |
 | `financial_transaction.posted` | If its row in the old database has an `assistance_distribution_id`, nothing: it comes with the delivery or its reversal. Otherwise [enter it again](#entering-a-transaction-again) and have it posted |
 | `financial_transaction.cancelled` | If the backup still has the draft, cancel it again. Otherwise nothing |
-| `financial_closing.closed`, `.reopened` | Repeat it with the old `closed_through`, at this place in the log. If a closing comes too early, what belongs in those days is refused. For this and the setup, confirm the number of drafts there are now |
+| `financial_account.statement_viewed`, `financial_report.deliveries_viewed` | Nothing: these only say who looked |
+| `financial_closing.closed`, `.reopened` | Repeat it with the old `closed_through`, at this place in the log. If a closing comes too early, what belongs in those days is refused. For this and the setup, send the confirmations it asks for, as the numbers are now |
 | `assistance_distribution.recorded` for money | Record it again with [the right date](#the-date-of-a-delivery) and the old account and method. Its payment is made at the same time |
 | `assistance_distribution.reversed` for money | Reverse it again with the old `reversal_kind`, `returned_on` and account |
 

@@ -39,6 +39,9 @@ class SetupService extends ClosingService
                 'refund_category_id' => ['required', 'uuid'],
             ])->validate();
             $start = $data['starts_on'];
+            // It can never be changed, and a wrong year is easily typed.
+            $this->ensure($start >= Date::parse($this->today())->subYearNoOverflow()->toDateString() || ($attributes['starts_on_confirmation'] ?? null) === $start,
+                'starts_on_confirmation', "{$start} is more than a year ago and cannot be changed later. Send the same date again to confirm it.");
 
             foreach (['assistance_category_id' => TransactionType::Expense, 'refund_category_id' => TransactionType::Income] as $field => $type) {
                 $this->ensure(FinancialCategory::whereKey($data[$field])->where('direction', $type->value)->where('is_active', true)->exists(),

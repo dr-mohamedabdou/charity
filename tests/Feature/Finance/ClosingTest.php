@@ -6,6 +6,7 @@ use App\Domain\Finance\Models\FinancialClosing;
 use App\Domain\Finance\Services\ClosingService;
 use App\Domain\Finance\Services\TransactionService;
 use App\Domain\Identity\Models\User;
+use Illuminate\Validation\ValidationException;
 
 class ClosingTest extends FinanceTestCase
 {
@@ -125,6 +126,42 @@ class ClosingTest extends FinanceTestCase
         $this->close('2026-06-13', 1);
     }
 
+    public function test_nobody_closes_without_knowing_of_accounts_below_zero(): void
+    {
+        $this->setUpFinance();
+        [$box, $wallet, $bank, $late] = [$this->account(), $this->account('WALLET', ['type' => 'e_wallet']), $this->account('BANK', ['type' => 'bank', 'allows_overdraft' => true]), $this->account('LATE')];
+        $post = fn (string $type, $account, int $amount, string $date, array $more = []) => $this->postDraft($this->recorded($type, $account, $amount, ['transaction_date' => $date, ...$more]));
+        // Enough now, but not on the day of the expense. Money that came and went on one day is no mistake.
+        foreach ([$box, $wallet] as $account) {
+            $post('income', $account, 100, '2026-06-12', $account === $wallet ? ['method' => 'e_wallet'] : []);
+        }
+        $post('expense', $box, 100, '2026-06-10');
+        $post('expense', $wallet, 100, '2026-06-12', ['method' => 'e_wallet']);
+        $post('expense', $bank, 100, '2026-06-10', ['method' => 'bank_transfer']);
+        $post('income', $late, 100, '2026-06-14');
+        $post('expense', $late, 100, '2026-06-13');
+
+        $refused = function (string $through, ?int $known, string $message) {
+            try {
+                $this->close($through, null, null, $known);
+                $this->fail('Closed.');
+            } catch (ValidationException $e) {
+                $this->assertStringContainsString($message, $e->errors()['negative_accounts'][0]);
+            }
+        };
+        $refused('2026-06-09', 1, 'No account was below zero');
+        $this->close('2026-06-09');
+        $refused('2026-06-10', null, '1 (BOX on 2026-06-10)');
+        $refused('2026-06-13', 1, '2 (BOX on 2026-06-10, LATE on 2026-06-13)');
+        $this->close('2026-06-10', null, null, 1);
+        // It is still below zero on the next day, although nothing was posted then.
+        $refused('2026-06-11', null, '1 (BOX on 2026-06-11)');
+        $this->close('2026-06-11', null, null, 1);
+        $this->close('2026-06-12');
+        $this->reopen('2026-06-09');
+        $refused('2026-06-12', null, '1 (BOX on 2026-06-10)');
+    }
+
     public function test_closing_needs_its_permission_and_organization_wide_access(): void
     {
         $local = $this->createUser($this->tenantA, 'local@a.test', ['financial_periods.close'], ['A1', 'A2']);
@@ -142,9 +179,9 @@ class ClosingTest extends FinanceTestCase
         $this->send($closer, 'GET', '/financial-closings')->assertOk()->assertJsonCount(2)->assertJsonPath('0.number', 2);
     }
 
-    private function close(?string $through, ?int $drafts = null, ?User $actor = null): FinancialClosing
+    private function close(?string $through, ?int $drafts = null, ?User $actor = null, ?int $negative = null): FinancialClosing
     {
-        return $this->act(ClosingService::class, 'close', $actor ?? $this->admin, ['closed_through' => $through, 'pending_drafts' => $drafts]);
+        return $this->act(ClosingService::class, 'close', $actor ?? $this->admin, ['closed_through' => $through, 'pending_drafts' => $drafts, 'negative_accounts' => $negative]);
     }
 
     private function reopen(?string $through, string $reason = 'Invented'): FinancialClosing

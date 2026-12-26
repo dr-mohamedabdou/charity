@@ -39,7 +39,7 @@ abstract class FinanceTestCase extends BeneficiariesTestCase
     protected function setUpFinance(): void
     {
         $category = fn (string $direction) => $this->act(CategoryService::class, 'create', $this->admin, ['code' => "SETUP-{$direction}", 'name' => 'n', 'direction' => $direction])->id;
-        $this->act(SetupService::class, 'setUp', $this->admin, ['starts_on' => '2000-01-01', 'assistance_category_id' => $category('expense'), 'refund_category_id' => $category('income')]);
+        $this->act(SetupService::class, 'setUp', $this->admin, ['starts_on' => '2000-01-01', 'starts_on_confirmation' => '2000-01-01', 'assistance_category_id' => $category('expense'), 'refund_category_id' => $category('income')]);
     }
 
     protected function act(string $service, string $method, User $actor, mixed ...$arguments): mixed

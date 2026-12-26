@@ -92,6 +92,17 @@ class SetupTest extends PaymentTestCase
         }
     }
 
+    public function test_a_start_more_than_a_year_ago_is_confirmed(): void
+    {
+        $this->travelTo('2026-06-20 12:00:00');
+        foreach ([[], ['starts_on_confirmation' => true], ['starts_on_confirmation' => '2024-06-19']] as $confirmation) {
+            $this->assertInvalid('starts_on_confirmation', fn () => $this->setUpFinance(['starts_on' => '2025-06-19', ...$confirmation]));
+        }
+        $this->assertSame([], $this->rows('financial_closings'));
+        $this->undone(fn () => $this->setUpFinance(['starts_on' => '2025-06-20']));
+        $this->assertSame('2025-06-19', $this->setUpFinance(['starts_on' => '2025-06-19', 'starts_on_confirmation' => '2025-06-19'])->starts_on->toDateString());
+    }
+
     public function test_drafts_before_the_start_are_confirmed(): void
     {
         $box = $this->account();

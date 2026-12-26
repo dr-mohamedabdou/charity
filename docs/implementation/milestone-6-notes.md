@@ -77,6 +77,9 @@ were built last.
 - Vouchers count as reversed on the day of the reversal, because no payment gives another date.
 - The review of 6C.2 found that times are not enough for deliveries either. They now record the closing before them and the day of
   their reversal. A `closing_id` is offered only if it repeats the report.
-- Not decided yet: whether views of reports are logged, and whether statements show request numbers to people without
-  permission for assistance.
+- Approved 2026-12-26: views of statements and of single deliveries are logged. Statements show the number of the request also to people
+  without permission for assistance, because otherwise a payment could not be traced to its approval.
+- Approved on the same day: closing asks to confirm cashboxes and e-wallets that were below zero, instead of refusing, so that one old
+  mistake does not hold up the organization. Setup asks to confirm a start more than a year ago. One cheque of any
+  organization still prevents rolling back `2026_12_31_000004`: losing its number would be worse.
 - What an account manager typed as an account number is shortened in the account's history as well.

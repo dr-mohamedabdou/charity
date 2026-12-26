@@ -71,12 +71,15 @@ class ReportService extends FinanceService
                 count(*) filter (where transaction_date >= ?) as lines
                 SQL, array_fill(0, 4, $period['from']))->first();
 
-        return [
+        $statement = [
             ...$this->heading($period),
             'account' => $account->only('id', 'code', 'name', 'type', 'branch_id'),
             'opening_balance' => $figures->opening, 'total_in' => $figures->in, 'total_out' => $figures->out, 'closing_balance' => $figures->closing,
             ...$this->paging($period, $figures->lines), 'transactions' => $this->lines($actor, $account, $period, $figures->opening),
         ];
+        $this->logView('financial_account.statement_viewed', $actor, $account->id, $period, ['with_names' => $this->access->hasPermission($actor, TransactionService::VIEW_SENSITIVE)]);
+
+        return $statement;
     }
 
     /** What each account held at the end of a day, for the accounts whose balance the user may see. */
@@ -254,6 +257,7 @@ class ReportService extends FinanceService
         // The totals follow the branch of the delivery. Its request follows the family, which may have moved since.
         $deliveries = $this->deliveries($actor, $period)->where('distributed_on', '>=', $period['from'])
             ->whereHas('request', fn (Builder $request) => $request->reachableBy($actor));
+        $this->logView('financial_report.deliveries_viewed', $actor, null, $period, ['branch_id' => $period['branch_id']]);
 
         return [...$this->paging($period, $deliveries->count()), 'deliveries' => $deliveries
             ->with(['request:id,tenant_id,request_number', 'payment.reversal'])->withSum('items as amount', 'quantity')->orderBy('distributed_on')->orderBy('created_at')->orderBy('id')
@@ -275,6 +279,12 @@ class ReportService extends FinanceService
                     'reversed_on' => $isIncluded ? $reversedOn : null,
                 ];
             })->all()];
+    }
+
+    /** Who looked at single movements, and at which. Totals are not logged, and neither is what the report shows. */
+    private function logView(string $event, User $actor, ?string $entityId, array $period, array $details): void
+    {
+        $this->log($event, $actor, $entityId, [...array_intersect_key($period, array_flip(['from', 'to', 'page', 'per_page', 'closing_id'])), ...$details]);
     }
 
     /** Deliveries of money through the end of the period, in the user's branches. */

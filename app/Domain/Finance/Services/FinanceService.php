@@ -83,7 +83,7 @@ abstract class FinanceService
     }
 
     /** IDs and field names only: never names, numbers of accounts or amounts. */
-    protected function log(string $event, User $actor, string $entityId, array $details = []): void
+    protected function log(string $event, User $actor, ?string $entityId, array $details = []): void
     {
         $this->securityLog->changed($event, ['actor_id' => $actor->id, 'entity_type' => strtok($event, '.'), 'entity_id' => $entityId, ...$details]);
     }
