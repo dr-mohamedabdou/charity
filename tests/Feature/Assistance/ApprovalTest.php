@@ -91,19 +91,67 @@ class ApprovalTest extends AssistanceTestCase
         $this->assertSame([$request->id], $this->pending($this->director));
     }
 
-    /** Neither through the application nor with plain queries. */
+    public function test_every_edit_by_everyone_counts(): void
+    {
+        $request = $this->draft();
+        $edits = [
+            'notes' => ['notes' => 'Invented'],
+            'reason' => ['reason' => 'Another invented reason'],
+            'priority' => ['priority' => 'urgent'],
+            'items' => ['items' => [['kind' => 'money', 'quantity' => 900]]],
+        ];
+        $editors = [];
+
+        // Each by someone else, before the request was ever submitted.
+        foreach ($edits as $name => $edit) {
+            $editors[$name] = $this->createUser($this->tenantA, "{$name}@a.test", ['assistance_requests.view', 'assistance_requests.create'], ['A1']);
+            $this->shareRole($editors[$name], $this->checker);
+            $this->act(AssistanceRequestService::class, 'update', $editors[$name], $request, $edit);
+        }
+
+        $this->submit($request);
+        foreach ($editors as $editor) {
+            $this->assertCannotDecide($editor, $request);
+        }
+        $this->decideStep($this->checker, $request);
+    }
+
+    public function test_nor_do_they_give_the_final_approval(): void
+    {
+        [$author, $editor, $submitter] = array_map(function (string $name) {
+            $user = $this->createUser($this->tenantA, "{$name}@a.test", ['assistance_requests.view', 'assistance_requests.create', 'assistance_requests.submit'], ['A1']);
+            $this->shareRole($user, $this->director);
+
+            return $user;
+        }, ['author', 'editor', 'submitter']);
+
+        $request = $this->draft(actor: $author);
+        $this->act(AssistanceRequestService::class, 'update', $editor, $request, ['notes' => 'Invented']);
+        $this->submit($request, $submitter);
+        $this->decideStep($this->checker, $request);
+
+        foreach ([$author, $editor, $submitter] as $user) {
+            $this->assertCannotDecide($user, $request);
+        }
+        $this->decideStep($this->director, $request);
+        $this->assertSame('approved', $this->statusOf($request));
+    }
+
+    /** Neither through the application nor with plain queries, whatever the decision. */
     private function assertCannotDecide(User $user, AssistanceRequest $request): void
     {
         $this->assertNotContains($request->id, $this->pending($user));
-        $this->assertForbidden(fn () => $this->decideStep($user, $request));
-        $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->withDatabaseTenant($this->tenantA, function () use ($user, $request) {
-            $round = DB::table('approval_requests')->where('assistance_request_id', $request->id)->where('status', 'in_progress')->first();
-            DB::table('approval_actions')->insert([
-                'tenant_id' => $round->tenant_id, 'approval_request_id' => $round->id, 'workflow_version_id' => $round->workflow_version_id,
-                'step_id' => $round->current_step_id, 'submitted_by_user_id' => $round->submitted_by_user_id, 'actor_user_id' => $user->id,
-                'action' => 'approve', 'created_at' => now(),
-            ]);
-        }));
+        foreach (['approve', 'reject', 'return'] as $decision) {
+            $this->assertForbidden(fn () => $this->decideStep($user, $request, $decision), $decision);
+            $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->withDatabaseTenant($this->tenantA, function () use ($user, $request, $decision) {
+                $round = DB::table('approval_requests')->where('assistance_request_id', $request->id)->where('status', 'in_progress')->first();
+                DB::table('approval_actions')->insert([
+                    'tenant_id' => $round->tenant_id, 'approval_request_id' => $round->id, 'workflow_version_id' => $round->workflow_version_id,
+                    'step_id' => $round->current_step_id, 'submitted_by_user_id' => $round->submitted_by_user_id, 'actor_user_id' => $user->id,
+                    'action' => $decision, 'comment' => 'Invented comment', 'created_at' => now(),
+                ]);
+            }));
+        }
     }
 
     public function test_quantities_can_only_be_lowered(): void

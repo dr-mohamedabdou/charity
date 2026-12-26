@@ -48,10 +48,11 @@ trait RunsConcurrently
         return $connection;
     }
 
-    private function waitUntilBlocked(int $sessions): void
+    /** A role sees only its own sessions wait, so name the connection of the role that does. */
+    private function waitUntilBlocked(int $sessions, ?string $connection = null): void
     {
         for ($i = 0; $i < 150; $i++) {
-            if (DB::scalar("select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'") >= $sessions) {
+            if (DB::connection($connection)->scalar("select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'") >= $sessions) {
                 $this->addToAssertionCount(1);
 
                 return;

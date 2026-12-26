@@ -15,6 +15,8 @@ use App\Domain\Assistance\Services\DistributionService;
 use App\Domain\Identity\Models\Role;
 use App\Domain\Identity\Models\User;
 use App\Domain\SocialAssessment\Models\AssistanceType;
+use App\Domain\Tenancy\Models\Tenant;
+use Closure;
 use Illuminate\Support\Str;
 use Tests\Feature\SocialAssessment\SocialAssessmentTestCase;
 
@@ -140,6 +142,37 @@ abstract class AssistanceTestCase extends SocialAssessmentTestCase
             'items' => array_map(fn ($id, $quantity) => ['allocation_id' => $id, 'quantity' => $quantity], array_keys($quantities), $quantities),
             ...$attributes,
         ];
+    }
+
+    /** In a transaction of the first organization. The owner role meets no policy but the isolation. */
+    protected function asOwner(Closure $callback): mixed
+    {
+        return $this->owner()->transaction(function ($owner) use ($callback) {
+            $owner->select("select set_config('app.current_tenant_id', ?, true)", [$this->tenantA->id]);
+
+            return $callback($owner);
+        });
+    }
+
+    /**
+     * Runs one of the transactions printed under a heading of docs/assistance.md, as the owner role.
+     *
+     * @return list<object> The rows of its last statement
+     */
+    protected function documentedSql(string $heading, int $block, Tenant $tenant, array $values = []): array
+    {
+        $section = Str::before(Str::after(file_get_contents(base_path('docs/assistance.md')), "\n### {$heading}\n"), "\n## ");
+        preg_match_all('/```sql\nBEGIN;\n(.*?)\n(?:ROLLBACK|COMMIT);\n```/s', Str::before($section, "\n### "), $blocks);
+        $this->assertCount(2, $blocks[1], $heading);
+        $sql = strtr($blocks[1][$block], ['<organization ID>' => $tenant->id, ...$values]);
+
+        return $this->owner()->transaction(function ($owner) use ($sql) {
+            foreach (array_filter(array_map(trim(...), explode(';', $sql))) as $statement) {
+                $rows = $owner->select($statement);
+            }
+
+            return $rows;
+        });
     }
 
     protected function statusOf(AssistanceRequest $request): string

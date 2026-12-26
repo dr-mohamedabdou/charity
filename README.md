@@ -15,3 +15,4 @@ assessments, classifications, eligibility, assistance requests, approvals and di
 - [Assistance and approvals](docs/assistance.md)
 - [Operational finance](docs/finance.md)
 - [Architecture documents](docs/architecture/README.md)
+- [Required before go-live](docs/implementation/pre-go-live-requirements.md)

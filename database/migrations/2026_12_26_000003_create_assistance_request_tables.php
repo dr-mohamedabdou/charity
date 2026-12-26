@@ -1,12 +1,13 @@
 <?php
 
+use App\Domain\Assistance\Database\KeepsAssistanceRequests;
 use App\Domain\Tenancy\Database\SecuresTenantTables;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 
 return new class extends Migration
 {
-    use SecuresTenantTables;
+    use KeepsAssistanceRequests, SecuresTenantTables;
 
     public function up(): void
     {
@@ -272,10 +273,15 @@ return new class extends Migration
 
     public function down(): void
     {
-        foreach ([
+        $tables = [
             'assistance_approved_items', 'approval_action_items', 'approval_actions', 'approval_requests',
             'assistance_request_items', 'assistance_request_revisions', 'assistance_requests',
-        ] as $table) {
+        ];
+
+        // Later migrations look first, but each is rolled back on its own, and a request may be started in between.
+        $this->ensureNoRequests($tables, 'them');
+
+        foreach ($tables as $table) {
             DB::statement("DROP TABLE {$table}");
         }
     }
