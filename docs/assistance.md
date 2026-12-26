@@ -572,7 +572,8 @@ If it says that the database "is being accessed by other users", something still
 
 **Always** do steps 1 to 4 of the [requests from before](#requests-from-before-the-sixth-migration) again, also if the backup
 was made after the sixth migration: what was done about them since the backup is gone. Use the same first day of the log as the
-first time. When recording editors, leave out the lines from after the backup, because those edits are gone. Keep the list.
+first time. When recording editors, leave out the lines from after the backup for now: those edits are gone, and their editors
+are recorded in step 6, when the edits are entered again. Keep the list.
 
 **Do not close, withdraw or return any of these requests yet.** Lost deliveries could then no longer be recorded. That follows
 in step 6, before the application is opened.
@@ -594,8 +595,9 @@ Do the following for each organization, **in this order**.
 email address was changed), `user.role_revoked`, `user.branch_revoked`, `user.organization_access_revoked`, `role.updated`,
 `role.permissions_changed` and `role.deleted`. **The last event about the same person and the same thing counts**: do not
 deactivate someone who was activated again later (`user.reactivated`). Look up the result in the old database. What was given
-since the backup (`user.created`, `user.role_assigned`, `user.branch_granted`, `user.organization_access_granted`) is gone too:
-give it again only if the organization confirms it.
+since the backup (`user.created`, `user.administrator_provisioned`, `role.created`, `user.role_assigned`,
+`user.branch_granted`, `user.organization_access_granted`) is gone too: give it again only if the organization confirms it.
+Give a new role the same code as before; a changed workflow may need it.
 
 There is no screen for this. Someone who can run code on a server with the installed application does it in the name of an
 administrator of that organization, with the services in
@@ -637,21 +639,34 @@ is closed.
 | `assistance_distribution.recorded` | Record it again, with today's date and the real one in the notes, because a delivery cannot be dated before its allocation. An allocation made again has a new ID |
 | `assistance_distribution.reversed` | Reverse that delivery again. The request is then `approved`, also if it was `completed` or `closed` |
 | `assistance_allocation.created`, `.released` | Repeat it, also a release that only made room for another allocation |
+| `social_assessment.completed` | Have it made again by someone who may, before the decision on eligibility that needs it |
 | `eligibility.decided` | Have it recorded again by someone who may, whether for or against the family, with the dates of the old decision |
-| `family.moved`, `.archived`, `.restored`, `beneficiary.moved`, `.archived`, `.restored` | Repeat it. After a lost move, the staff of the old branch can reach the family again |
+| `family.created`, `beneficiary.created` | Make it again, before the lines that need it. It gets a new ID, so note which one belongs to the old ID |
+| `family.moved`, and `family.updated` or `beneficiary.updated` with `branch_id` in its `fields` | Repeat it. After a lost move, the staff of the old branch can reach the family or beneficiary again |
+| `family.archived`, `.restored`, `beneficiary.archived`, `.restored` | Repeat it |
 | `family_membership.started`, `.ended`, `.transferred`, `family.head_changed` | Repeat it. Without an ended membership, archiving is refused |
 | `assistance_request.closed`, `.withdrawn` | Close or withdraw the request again |
-| `assistance_request.step_decided` | Have someone who may decide do it again, if they still decide so. **Never** repeat an approval of a request in the list of step 5 with one or both columns true |
-| `assistance_request.updated`, `.submitted` | The old content is in the old database. Someone who writes requests enters it again, before it is submitted again |
+| `assistance_request.step_decided` | Have someone who may decide do it again, if they still decide so. If `lowered_items` is not 0, look up the lowered quantities in the old database, in `approval_action_items`. **Never** repeat an approval of a request in the list of step 5 with one or both columns true |
+| `assistance_request.updated`, `.submitted` | **First record the `actor_id` of the line as an editor**, as described below. The old content is in the old database. Someone who writes requests enters it again, before it is submitted again |
 | `assistance_type.updated`, `approval_workflow.published`, and other changes to them | Repeat it |
+| Any other line about data | Repeat it, or tell the organization that it is lost |
+
+**Whoever wrote, edited or submitted a request must not decide on it, also when somebody else enters it again.** The
+application then records only the person who enters it. So for each `.updated` and `.submitted` line, record the `actor_id`
+with the SQL of step 3 of the [requests from before](#requests-from-before-the-sixth-migration), before the request is
+submitted again. Otherwise that person could approve their own content. The comparison below shows whom you forgot.
 
 Look up what the log does not say, such as quantities, recipients and reasons, in the old database with the `entity_id`.
 Sometimes a line cannot be repeated:
 
 - **The request does not exist**, because it was made after the backup: all its lines are lost. If something was delivered on
-  it, write down what, tell the organization, and make sure that nobody delivers it again on a new request.
+  it, write down what, tell the organization, and make sure that nobody delivers it again on a new request. If the request
+  itself is written again, record everyone who started, edited or submitted the old one as an editor of the new one, before it
+  is submitted. The comparison cannot show if you forget this, because the new request has another ID.
 - **The request has not been approved again**, or the application refuses a delivery for another reason, although all earlier
-  lines were repeated: do the same. Do not have a request approved just to record a delivery.
+  lines were repeated: do the same. Do not have a request approved just to record a delivery. **Then withdraw the request, or
+  close it if it is `approved`.** If it stays open, it can be approved later and delivered a second time. Whatever is still
+  needed is written as a new request.
 - Someone who did it then may no longer do it: another person who may does it now.
 
 *6.3 Deal with the doubtful requests.* Only now do step 6 of the
@@ -668,21 +683,32 @@ SELECT line FROM (
         'approved ' || i.approved_quantity, 'delivered ' || coalesce(sum(a.delivered_quantity), 0.00),
         'open ' || coalesce(sum(a.quantity - a.delivered_quantity - a.released_quantity), 0.00))
         FROM assistance_approved_items i LEFT JOIN assistance_allocations a ON a.approved_item_id = i.id GROUP BY i.id
+    UNION ALL SELECT concat_ws('|', 'author', tenant_id, request_id, user_id) FROM (
+        SELECT tenant_id, id AS request_id, created_by_user_id AS user_id FROM assistance_requests
+        UNION SELECT tenant_id, assistance_request_id, submitted_by_user_id FROM assistance_request_revisions WHERE submitted_by_user_id IS NOT NULL
+        UNION SELECT tenant_id, assistance_request_id, user_id FROM assistance_request_editors
+    ) a
+    UNION ALL SELECT concat_ws('|', 'decision', d.tenant_id, a.assistance_request_id, 'revision ' || v.revision_number, 'step ' || s.step_order, d.action,
+        (SELECT 'lowered ' || string_agg(q.line_number || ': ' || l.previous_quantity || ' to ' || l.quantity, ', ' ORDER BY q.line_number)
+            FROM approval_action_items l JOIN assistance_request_items q ON q.id = l.request_item_id WHERE l.approval_action_id = d.id))
+        FROM approval_actions d JOIN approval_requests a ON a.id = d.approval_request_id
+        JOIN assistance_request_revisions v ON v.id = a.revision_id JOIN approval_workflow_steps s ON s.id = d.step_id
     UNION ALL SELECT * FROM (SELECT DISTINCT ON (tenant_id, assistance_type_id, family_id, beneficiary_id)
         concat_ws('|', 'eligibility', tenant_id, assistance_type_id, coalesce(family_id, beneficiary_id), status, effective_from, expires_at)
         FROM eligibility_history ORDER BY tenant_id, assistance_type_id, family_id, beneficiary_id, decision_number DESC) e
     UNION ALL SELECT concat_ws('|', 'family', tenant_id, id, status, branch_id) FROM families
     UNION ALL SELECT concat_ws('|', 'beneficiary', tenant_id, id, status, branch_id) FROM beneficiaries
-    UNION ALL SELECT concat_ws('|', 'member', tenant_id, family_id, beneficiary_id) FROM family_members WHERE ended_at IS NULL
-    UNION ALL SELECT concat_ws('|', 'type', tenant_id, id, is_active, requires_eligibility) FROM assistance_types
-    UNION ALL SELECT concat_ws('|', 'workflow', w.tenant_id, w.id, w.assistance_type_id, w.is_active, (SELECT string_agg(s.role_id::text, ',' ORDER BY s.step_order)
-        FROM approval_workflow_steps s WHERE s.workflow_version_id = (SELECT v.id FROM approval_workflow_versions v
+    UNION ALL SELECT concat_ws('|', 'member', tenant_id, family_id, beneficiary_id, is_head) FROM family_members WHERE ended_at IS NULL
+    UNION ALL SELECT concat_ws('|', 'type', tenant_id, id, is_active, applies_to, requires_eligibility, requires_assessment) FROM assistance_types
+    UNION ALL SELECT concat_ws('|', 'workflow', w.tenant_id, w.id, w.assistance_type_id, w.is_active, (SELECT string_agg(r.code, ',' ORDER BY s.step_order)
+        FROM approval_workflow_steps s JOIN roles r ON r.id = s.role_id WHERE s.workflow_version_id = (SELECT v.id FROM approval_workflow_versions v
             WHERE v.approval_workflow_id = w.id AND v.published_at IS NOT NULL ORDER BY v.version DESC LIMIT 1))) FROM approval_workflows w
     UNION ALL SELECT concat_ws('|', 'user', tenant_id, id, email, is_active, organization_wide_access) FROM users
-    UNION ALL SELECT concat_ws('|', 'user role', tenant_id, user_id, role_id) FROM user_roles
+    UNION ALL SELECT concat_ws('|', 'user role', u.tenant_id, u.user_id, r.code) FROM user_roles u JOIN roles r ON r.id = u.role_id
     UNION ALL SELECT concat_ws('|', 'user branch', tenant_id, user_id, branch_id) FROM user_branch_access
-    UNION ALL SELECT concat_ws('|', 'role', tenant_id, id, is_active) FROM roles
-    UNION ALL SELECT concat_ws('|', 'role permission', tenant_id, role_id, permission_id) FROM role_permissions
+    UNION ALL SELECT concat_ws('|', 'role', tenant_id, code, is_active) FROM roles
+    UNION ALL SELECT concat_ws('|', 'role permission', x.tenant_id, r.code, p.code)
+        FROM role_permissions x JOIN roles r ON r.id = x.role_id JOIN permissions p ON p.id = x.permission_id
 ) AS present ORDER BY line COLLATE "C";
 ```
 
@@ -695,17 +721,23 @@ psql --dbname=charity --set=ON_ERROR_STOP=1 --tuples-only --no-align --file=comp
 diff before.txt now.txt
 ```
 
-Neither `psql` may show an error. In each line, the organization comes second. **Every line that differs must be repeated or
-explained**: lines with `<` stood only in the old database, lines with `>` only in the restored one. What you closed or withdrew in 6.3 differs
-too. `support` shows how much
-of each item was delivered and is still allocated. If less was delivered now than before, a delivery is missing and can go out
-twice.
+Neither `psql` may show an error. If the old database has no `assistance_request_editors`, because the sixth migration never
+ran there, remove that line from `compare.sql` and run both again. In each line, the organization comes second. **Every line
+that differs must be repeated or explained**: lines with `<` stood only in the old database, lines with `>` only in the
+restored one. What you closed or withdrew in 6.2 and 6.3 differs too, and so does what was made again and has a new ID.
+
+- `support` shows how much of each item was delivered and is still allocated. If less was delivered now than before, a delivery
+  is missing and can go out twice.
+- `author` shows who may not decide on a request. A line with `<` is somebody who could now approve their own content: record
+  them as an editor. A line with `>` is usually the person who entered it again.
+- `decision` shows each decision with the quantities that it lowered, but not who took it. If a lowered quantity is missing in
+  a request under review, more can be approved than before: have that request returned, submitted and decided again.
 
 This comparison also works where the log is incomplete, but **no difference does not mean that nothing is missing**. It does
 not show passwords, who received something and when, how often the same amount was delivered and reversed, the content of
-requests, contacts, assessments, classifications, names, or lines that were wrong in the old database already. If the old
-database cannot be read, there is no comparison: only the logs are left, and the organizations have to check their own records
-of deliveries.
+requests, contacts, assessments, classifications, names, who wrote a request that was written again as a new one, or lines that
+were wrong in the old database already. If the old database cannot be read, there is no comparison: only the logs are left, and
+the organizations have to check their own records of deliveries.
 
 *6.5 Tell the organization* which requests, edits and decisions are gone, and which lines were left as explained. Request
 numbers given out since the backup are given out again, so an old printout may name another request.
