@@ -605,8 +605,9 @@ class ReportsTest extends PaymentTestCase
             $owner->table('financial_closings')->update(['last_transaction_number' => null, 'locked_at' => null]);
         });
         $this->assertRollbackIsRefused(self::MIGRATION);
-        // The next one refuses as well, so that a rollback does not stop between them.
+        // The next ones refuse as well, so that a rollback does not stop between them.
         $this->assertRollbackIsRefused('2027_01_03_000001_hand_out_vouchers_from_accounts.php');
+        $this->assertRollbackIsRefused('2027_01_04_000001_create_document_tables.php');
         $this->owner()->table('tenants')->where('id', $this->tenantA->id)->update(['timezone' => 'Africa/Cairo']);
 
         // With it as it was, nothing is lost by going back and forward again.

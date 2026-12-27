@@ -74,6 +74,14 @@ final class PermissionCatalogue
 
         'financial_reports.view' => 'View totals of income, expenses and assistance payments for one\'s branches',
 
+        // Being built in Milestone 6D; nothing checks these yet.
+        'financial_documents.view' => 'View the documents of one\'s transactions, except sensitive ones',
+        'financial_documents.view_sensitive' => 'View sensitive documents and the names of files',
+        'financial_documents.upload' => 'Add documents to one\'s transactions',
+        'financial_documents.accept' => 'Accept or reject documents that others uploaded as evidence',
+        'financial_documents.delete' => 'Request or confirm the permanent deletion of a file',
+        'financial_documents.manage_rules' => 'Manage which transactions need documents, and how long they are kept',
+
         // Reserved for later milestones; nothing checks this yet.
         'reports.view' => 'View reports',
     ];

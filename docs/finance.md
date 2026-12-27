@@ -493,6 +493,9 @@ to be made again: a `closing_id` from that time no longer exists.
 
 Run the commands where the owner role's credentials are configured, not on a production web or queue server.
 
+**First create the role `charity_scanner`**, as in [the guide for documents](documents.md#installing-this-version). Without it, the last migration is refused; those before it have
+then run, and it can be run again later.
+
 **Migrate before the new code is in use.** Without the new tables, deliveries cannot be recorded or listed. The previous version
 works with the new tables as long as no organization is set up.
 
@@ -501,16 +504,16 @@ php artisan migrate --database=pgsql_owner --force
 ```
 
 This runs `2026_12_27_000001`, `2026_12_28_000001`, `2026_12_29_000001`, `2026_12_30_000001` and `2026_12_31_000001` to `2026_12_31_000004`, `2027_01_01_000001`,
-`2027_01_02_000001` and `2027_01_03_000001`. The first fails, changing nothing, if a request holds money in
+`2027_01_02_000001`, `2027_01_03_000001` and `2027_01_04_000001`. The first fails, changing nothing, if a request holds money in
 another currency or a quantity that is not a number. Do not roll them back once accounts are in use: that deletes them. The third
 refuses to be rolled back while there are reversals of any organization. `2026_12_31_000004` refuses, before anything is changed, while
-there is a setup, a cheque or a reversal with a kind, and the last three while any closing has recorded what it covered
-or the timezone of an organization was changed so that the day of an earlier reversal would be lost (the last two).
-The last one also refuses once there is an account for vouchers. `2027_01_02_000001` works out the days of earlier reversals, with the organization's
+there is a setup, a cheque or a reversal with a kind, and the three from `2027_01_01_000001` to `2027_01_03_000001` while any closing has recorded what it covered
+or the timezone of an organization was changed so that the day of an earlier reversal would be lost (the last two of them).
+`2027_01_03_000001` also refuses once there is an account for vouchers, and `2027_01_04_000001` once there is a document or if the one before it would refuse. `2027_01_02_000001` works out the days of earlier reversals, with the organization's
 present timezone, and `2027_01_03_000001` marks all earlier deliveries as made before vouchers had accounts. Nothing else about existing
 deliveries changes, and no migration sets an organization up.
 
-**Organizations that are already set up cannot hand out vouchers for money after the last migration** until they have an account for them
+**Organizations that are already set up cannot hand out vouchers for money after `2027_01_03_000001`** until they have an account for them
 that holds enough. [Those in hand](#vouchers-for-money) are entered first.
 
 ```bash
@@ -520,8 +523,8 @@ php artisan db:seed --class=PermissionSeeder --force
 Then assign the permissions to roles. At least two people are needed: one records and another posts. People who
 deliver or reverse money also need the financial permission [above](#payments-of-assistance), and the account.
 
-- [ ] `php artisan migrate:status --database=pgsql_owner` shows all eleven as `Ran`.
-- [ ] The query below returns 7 rows, all `t`.
+- [ ] `php artisan migrate:status --database=pgsql_owner` shows all twelve as `Ran`.
+- [ ] The query below returns 8 rows, all `t`.
 - [ ] A user with `financial_accounts.view` but no assignment gets an empty list from `GET /financial-accounts`.
 
 ```sql

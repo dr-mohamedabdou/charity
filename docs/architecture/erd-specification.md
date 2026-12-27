@@ -12,7 +12,7 @@
 - Assessments, classification assignments, eligibility records, and assistance requests target exactly one family or one individual.
 - Approval requests reference immutable workflow versions.
 - Finance lines represent operational cash movements, not double-entry journals.
-- Document bytes live in private object storage; the database stores metadata and links.
+- Document bytes live in private storage, at first a folder on the server; the database stores metadata and links.
 
 ## 2. High-level domains
 
@@ -582,6 +582,8 @@ erDiagram
 A transfer has both accounts in one row. A reversal has the same type and amount as its original and the opposite accounts; at most one that is not cancelled exists for each transaction. A delivery of money has one payment, and its reversal one more transaction. Balances are the sum of posted transactions and are not stored. This is not a general ledger.
 
 ## 10. Documents and audit
+
+For financial transactions, [the approved design](financial-documents-design.md) replaces the general link shown here by a table of its own.
 
 ```mermaid
 erDiagram

@@ -21,13 +21,13 @@ row-level security.
    php artisan key:generate
    ```
 
-2. Choose two different passwords and put them in `.env` as `DB_PASSWORD` and `DB_OWNER_PASSWORD`.
+2. Choose three different passwords and put them in `.env` as `DB_PASSWORD`, `DB_OWNER_PASSWORD` and `DB_SCANNER_PASSWORD`.
 
 3. Create the roles and databases, as a PostgreSQL administrator, using the same passwords:
 
    ```bash
    psql -U postgres -h 127.0.0.1 \
-     -v owner_password='OWNER_PASSWORD' -v app_password='APP_PASSWORD' \
+     -v owner_password='OWNER_PASSWORD' -v app_password='APP_PASSWORD' -v scanner_password='SCANNER_PASSWORD' \
      -f database/setup/create-databases.sql
    ```
 
@@ -56,6 +56,8 @@ row-level security.
 | `DB_HOST`, `DB_PORT`, `DB_DATABASE` | Shared by both connections |
 | `DB_USERNAME`, `DB_PASSWORD` | Runtime role, `charity_app`. Migrations grant privileges to this role |
 | `DB_OWNER_USERNAME`, `DB_OWNER_PASSWORD` | Owner role, `charity_owner`. Do not set these on production web or queue servers |
+| `DB_SCANNER_USERNAME`, `DB_SCANNER_PASSWORD` | `charity_scanner`, which only saves results of virus scans. The password belongs to the scanner and to tests, not on web servers |
+| `DOCUMENTS_ROOT`, `DOCUMENTS_KEY`, `DOCUMENTS_PREVIOUS_KEYS` | Where uploaded files are, and [the keys](../documents.md#the-key) that encrypt them |
 | `DEV_USER_PASSWORD` | Password for the sample users; empty means none are created |
 | `SESSION_DOMAIN` | Leave as `null` |
 

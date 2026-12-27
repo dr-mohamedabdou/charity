@@ -206,11 +206,14 @@ These are operational account movements, **not double-entry journal lines**. Pos
 
 ## 11. Documents and audit
 
-- `documents`: tenant, storage disk/key, original filename, MIME type, size, checksum, uploader, visibility classification, timestamps.
-- `document_links`: document-to-entity association. For sensitive entities, prefer explicit link tables or enforce strict tenant validation.
+- `documents`: tenant, storage, name of the encryption key, original filename, MIME type, size, SHA-256, uploader, sensitive or not, time. Never changed or deleted by the application.
+- `document_scans`: results of virus scans, written only by the role `charity_scanner`. The view `document_states` shows what they say together.
+- `financial_transaction_documents`: the one transaction that a document belongs to; at most ten each. Other entities get link tables of their own.
+- `document_events`: who did what with a document.
+- Decided, not built yet: decisions on evidence, rules and checks when posting ([design](financial-documents-design.md)).
 - `audit_logs`: tenant, actor, action, subject type/id, redacted old/new JSON, IP/user-agent, occurrence time.
 
-Store file bytes in private object storage. Use authorization checks and short-lived signed URLs. Never log passwords, tokens, full national IDs, or document contents.
+Store file bytes encrypted in private storage: at first a folder on the server, later object storage. Check authorization at every download; no address works without signing in. Never log passwords, tokens, full national IDs, or document contents.
 
 ## 12. Tenant isolation and RLS
 

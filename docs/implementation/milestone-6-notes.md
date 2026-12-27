@@ -17,7 +17,7 @@ reversals, 6C.0 closing of books, 6C.1 setup and payments of assistance, 6C.2 re
 | Deliveries dated in closed books? | Refused |
 | Foreign currency? | Later; accounts are in the organization's currency |
 | Must an organization use finance? | No, but once set up, every delivery of money needs a payment |
-| Documents? | Last, in 6D, after deciding on private storage and virus scanning |
+| Documents? | Last, in 6D. [Design](../architecture/financial-documents-design.md) approved 2026-12-27; [built so far](../documents.md): the foundation, 6D.1 |
 | Separate lines and expenses tables? | No; one row per transaction, so a transfer cannot be half saved |
 
 ## Scope change: closing of books moved from 6B to 6C
@@ -87,3 +87,6 @@ were built last.
   another way, if at all, so paying them now would count them twice.
 - Vouchers dated on or after the start prevent a setup, like all other money, unless they have that mark.
 - What an account manager typed as an account number is shortened in the account's history as well.
+- Documents, 6D.1: the scanner has its own database role, so that neither a mistake in the application nor SQL injection can call a file clean.
+- Whether a file is clean is worked out by one view, not stored, so that it cannot disagree with the scans.
+- The tables for acceptance and rules wait for 6D.4. Until then they would be open to writing without what protects them.
