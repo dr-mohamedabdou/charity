@@ -5,8 +5,8 @@ double-entry bookkeeping: there is no ledger, chart of accounts, budget or bank 
 the [Milestone 6 notes](implementation/milestone-6-notes.md).
 
 > **Not ready for real money.** Built: accounts, income, expenses, transfers, reversals (6A and 6B), closing of books, setup,
-> payments of assistance and reports (6C). [Documents](documents.md) and evidence (6D.1 to 6D.4).
-> Still missing: keeping, deleting and restoring documents (6D.5), and an independent review.
+> payments of assistance and reports (6C). [Documents](documents.md), evidence, and keeping and restoring files (6D.1 to 6D.5).
+> Still missing: an independent review (6D.6).
 
 ## Accounts
 
@@ -377,7 +377,7 @@ submission or reversal is not saved or posted twice.
 ## After going back to a backup
 
 This adds to [Going back to a backup](assistance.md#going-back-to-a-backup) for organizations that used finance at the time of the backup or
-since. Accounts, transactions, payments and closings since then are gone, although **the money really moved**. Follow
+since. [Documents](documents.md#after-going-back-to-a-backup) have additions of their own. Accounts, transactions, payments and closings since then are gone, although **the money really moved**. Follow
 the steps there, and add what follows. The application stays closed.
 
 Nothing in the application guides or checks this work. It was tried only with invented data, for one organization. That is no
@@ -507,12 +507,12 @@ php artisan migrate --database=pgsql_owner --force
 ```
 
 This runs `2026_12_27_000001`, `2026_12_28_000001`, `2026_12_29_000001`, `2026_12_30_000001` and `2026_12_31_000001` to `2026_12_31_000004`, `2027_01_01_000001`,
-`2027_01_02_000001`, `2027_01_03_000001`, `2027_01_04_000001`, `2027_01_05_000001`, `2027_01_06_000001`, `2027_01_07_000001`, `2027_01_08_000001` and `2027_01_09_000001`. The first fails, changing nothing, if a request holds money in
+`2027_01_02_000001`, `2027_01_03_000001`, `2027_01_04_000001`, `2027_01_05_000001`, `2027_01_06_000001`, `2027_01_07_000001`, `2027_01_08_000001`, `2027_01_09_000001` and `2027_01_10_000001`. The first fails, changing nothing, if a request holds money in
 another currency or a quantity that is not a number. Do not roll them back once accounts are in use: that deletes them. The third
 refuses to be rolled back while there are reversals of any organization. `2026_12_31_000004` refuses, before anything is changed, while
 there is a setup, a cheque or a reversal with a kind, and the three from `2027_01_01_000001` to `2027_01_03_000001` while any closing has recorded what it covered
 or the timezone of an organization was changed so that the day of an earlier reversal would be lost (the last two of them).
-`2027_01_03_000001` also refuses once there is an account for vouchers, and `2027_01_04_000001` to `2027_01_09_000001` once there is a document or if the one before would refuse, the last two also once there is a rule for evidence. `2027_01_02_000001` works out the days of earlier reversals, with the organization's
+`2027_01_03_000001` also refuses once there is an account for vouchers, and `2027_01_04_000001` to `2027_01_10_000001` once there is a document or if the one before would refuse, the last three also once there is a rule for evidence, and the last one once there is a hold or a period for documents. `2027_01_02_000001` works out the days of earlier reversals, with the organization's
 present timezone, and `2027_01_03_000001` marks all earlier deliveries as made before vouchers had accounts. Nothing else about existing
 deliveries changes, and no migration sets an organization up.
 
@@ -526,8 +526,8 @@ php artisan db:seed --class=PermissionSeeder --force
 Then assign the permissions to roles. At least two people are needed: one records and another posts. People who
 deliver or reverse money also need the financial permission [above](#payments-of-assistance), and the account.
 
-- [ ] `php artisan migrate:status --database=pgsql_owner` shows all seventeen as `Ran`.
-- [ ] The query below returns 8 rows, all `t`.
+- [ ] `php artisan migrate:status --database=pgsql_owner` shows all eighteen as `Ran`.
+- [ ] The query below returns 13 rows, all `t`.
 - [ ] A user with `financial_accounts.view` but no assignment gets an empty list from `GET /financial-accounts`.
 
 ```sql

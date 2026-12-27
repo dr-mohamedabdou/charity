@@ -2,7 +2,9 @@
 
 namespace App\Domain\Documents;
 
+use App\Domain\Documents\Console\CheckDocuments;
 use App\Domain\Documents\Console\CleanUpDocuments;
+use App\Domain\Documents\Console\EraseListedDocuments;
 use App\Domain\Documents\Console\ScanDocuments;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
@@ -20,7 +22,7 @@ class DocumentsServiceProvider extends ServiceProvider
         RateLimiter::for('document-downloads', fn (Request $request) => Limit::perMinute(60)->by("document-downloads|{$request->user()->id}"));
 
         if ($this->app->runningInConsole()) {
-            $this->commands([ScanDocuments::class, CleanUpDocuments::class]);
+            $this->commands([ScanDocuments::class, CleanUpDocuments::class, CheckDocuments::class, EraseListedDocuments::class]);
         }
     }
 }

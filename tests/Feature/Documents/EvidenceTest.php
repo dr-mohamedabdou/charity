@@ -649,7 +649,10 @@ class EvidenceTest extends FinanceTestCase
         };
         $refusal = function () use ($as, $migration) {
             try {
-                $as(fn () => $migration->down());
+                $as(function () use ($migration) {
+                    $this->dropKeeping();
+                    $migration->down();
+                });
             } catch (QueryException $e) {
                 return $e->getMessage();
             }
@@ -664,11 +667,16 @@ class EvidenceTest extends FinanceTestCase
         $this->assertStringContainsString('financial_document_decisions_none_check', $refusal());
         $this->owner()->statement('TRUNCATE tenants CASCADE');
         $as(function () use ($migration) {
+            // Its function for the number of documents was replaced later. Up to here it brings back its own.
+            $this->dropKeeping();
+            $migration->down();
+            $migration->up();
             $before = $this->protections();
             $migration->down();
             $this->assertStringNotContainsString('30 with those', $this->protections());
             $migration->up();
             $this->assertSame($before, $this->protections());
+            (require database_path('migrations/2027_01_10_000001_keep_and_delete_documents.php'))->up();
         });
         $this->setUp();
         $this->rule('expense', 0, 'none');
@@ -682,14 +690,19 @@ class EvidenceTest extends FinanceTestCase
         DB::setDefaultConnection('pgsql_owner');
         try {
             // What the migrations before it refuse.
-            $this->assertSqlState(self::CHECK, fn () => DB::transaction(fn () => $migration->down()));
+            $this->assertSqlState(self::CHECK, fn () => DB::transaction(function () use ($migration) {
+                $this->dropKeeping();
+                $migration->down();
+            }));
             DB::statement('TRUNCATE tenants CASCADE');
             DB::transaction(function () use ($migration) {
+                $this->dropKeeping();
                 $before = $this->protections();
                 $migration->down();
                 $this->assertStringNotContainsString('begins with the upload', $this->protections());
                 $migration->up();
                 $this->assertSame($before, $this->protections());
+                (require database_path('migrations/2027_01_10_000001_keep_and_delete_documents.php'))->up();
             });
         } finally {
             DB::setDefaultConnection($default);

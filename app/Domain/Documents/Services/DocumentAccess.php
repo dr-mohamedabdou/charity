@@ -34,6 +34,8 @@ class DocumentAccess
 
     public const ACCEPT = 'financial_documents.accept';
 
+    public const DELETE = 'financial_documents.delete';
+
     private const CHECK_VIOLATION = '23514';
 
     public function __construct(
@@ -129,17 +131,19 @@ class DocumentAccess
         }
     }
 
-    /** What people did with it, what they decided and what scans said, latest first, for whoever may open it as far as its content goes. */
+    /** What people did with it, what they decided, what scans said and when the file was erased, latest first, for whoever may open it as far as its content goes. */
     public function history(User $actor, Document $document): LengthAwarePaginator
     {
         $this->ensureAllowed($this->mayOpen($actor, $document));
         $scans = DB::table('document_scans')->where('document_id', $document->id)
             ->selectRaw("scanned_at as at, 'scanned' as event, null::uuid as actor_user_id, result, finding, null as reason, id");
+        $steps = DB::table('document_keeping_steps')->where('document_id', $document->id)->selectRaw('created_at as at, step as event, actor_user_id, null as result, ground as finding, reason, id');
+        $erasure = DB::table('document_erasures')->where('document_id', $document->id)->selectRaw("created_at as at, 'erased' as event, null::uuid as actor_user_id, null as result, null as finding, null as reason, document_id as id");
         $decisions = DB::table('financial_document_decisions')->where('document_id', $document->id)
             ->selectRaw('created_at as at, decision as event, decided_by_user_id, null as result, null as finding, reason, id');
 
         return DB::query()->fromSub(DB::table('document_events')->where('document_id', $document->id)
-            ->selectRaw('created_at as at, event, actor_user_id, null as result, null as finding, null as reason, id')->unionAll($scans)->unionAll($decisions), 'history')
+            ->selectRaw('created_at as at, event, actor_user_id, null as result, null as finding, null as reason, id')->unionAll($scans)->unionAll($decisions)->unionAll($steps)->unionAll($erasure), 'history')
             ->select('at', 'event', 'actor_user_id', 'result', 'finding', 'reason')->orderByDesc('at')->orderBy('id')->paginate(50);
     }
 
@@ -170,6 +174,20 @@ class DocumentAccess
         return $rights['accept'] && $rights[$this->isSensitive($document) ? 'sensitive' : 'ordinary'];
     }
 
+    /** Request, confirm or decline its permanent deletion. */
+    public function mayDelete(User $actor, Document $document): bool
+    {
+        $rights = $this->rights($actor, $this->transactionOf($document));
+
+        return $rights['delete'] && $rights[$this->isSensitive($document) ? 'sensitive' : 'ordinary'];
+    }
+
+    /** That there are documents, and in which state. */
+    public function maySee(User $actor, FinancialTransaction $transaction): bool
+    {
+        return $this->rights($actor, $transaction)['ordinary'];
+    }
+
     /** By permission, branch and account. Says nothing about the scan. */
     private function mayOpen(User $actor, Document $document): bool
     {
@@ -177,16 +195,17 @@ class DocumentAccess
     }
 
     /**
-     * Which of its documents this user may open, and whether they may decide on those. One account of the transaction must allow it, with all permissions there.
+     * Which of its documents this user may open, and whether they may decide on those, or have them deleted. One account of the transaction must allow it, with all permissions there.
      *
-     * @return array{ordinary: bool, sensitive: bool, accept: bool}
+     * @return array{ordinary: bool, sensitive: bool, accept: bool, delete: bool}
      */
     private function rights(User $actor, FinancialTransaction $transaction): array
     {
         $allows = fn (string $permission) => fn (FinancialAccount $account) => Gate::forUser($actor)->allows($permission, $account);
         $accounts = $transaction->accounts()->get()->filter($allows(TransactionService::VIEW))->filter($allows(self::VIEW));
 
-        return ['ordinary' => $accounts->isNotEmpty(), 'sensitive' => $accounts->contains($allows(self::VIEW_SENSITIVE)), 'accept' => $accounts->contains($allows(self::ACCEPT))];
+        return ['ordinary' => $accounts->isNotEmpty(), 'sensitive' => $accounts->contains($allows(self::VIEW_SENSITIVE)), 'accept' => $accounts->contains($allows(self::ACCEPT)),
+            'delete' => $accounts->contains($allows(self::DELETE))];
     }
 
     private function isSensitive(Document $document): bool
@@ -216,6 +235,8 @@ class DocumentAccess
     {
         return match ($state) {
             'waiting', 'failed' => 'The file has not been scanned for viruses yet. Try again later.',
+            'removed' => 'The document was removed.',
+            'deleted' => 'The file was deleted for good.',
             'infected' => 'The file is blocked, because the scanner found something in it.',
             default => 'The file cannot be scanned, so nobody can open it. Upload it again in another form.',
         };
@@ -228,11 +249,15 @@ class DocumentAccess
             ->join('document_states as states', fn ($join) => $join->on('states.document_id', 'documents.id')->on('states.tenant_id', 'documents.tenant_id'))
             ->join('document_sensitivity as marks', fn ($join) => $join->on('marks.document_id', 'documents.id')->on('marks.tenant_id', 'documents.tenant_id'))
             ->join('document_evidence as evidence', fn ($join) => $join->on('evidence.document_id', 'documents.id')->on('evidence.tenant_id', 'documents.tenant_id'))
+            ->join('document_keeping as keeping', fn ($join) => $join->on('keeping.document_id', 'documents.id')->on('keeping.tenant_id', 'documents.tenant_id'))
             ->where('link.financial_transaction_id', $transaction->id)
-            ->select('documents.*', 'states.state', 'marks.is_sensitive', 'evidence.decision', 'evidence.reason', 'evidence.decided_by_user_id', 'evidence.decided_at', 'evidence.counts as is_evidence')
+            ->select('documents.*', 'states.state', 'marks.is_sensitive', 'evidence.decision', 'evidence.reason', 'evidence.decided_by_user_id', 'evidence.decided_at', 'evidence.counts as is_evidence', 'keeping.is_on_hold', 'keeping.kept_until')
+            ->selectRaw('keeping.request_id is not null as is_deletion_requested')
             ->selectRaw("exists (select 1 from documents o join financial_transaction_documents l on l.tenant_id = o.tenant_id and l.document_id = o.id
                 join financial_transactions t on t.tenant_id = l.tenant_id and t.id = l.financial_transaction_id
-                where o.tenant_id = documents.tenant_id and o.sha256 = documents.sha256 and t.id <> link.financial_transaction_id and t.status <> 'cancelled') as is_same_file_used_elsewhere")
+                where o.tenant_id = documents.tenant_id and o.sha256 = documents.sha256 and t.id <> link.financial_transaction_id and t.status <> 'cancelled'
+                    and (select x.state from document_states x where x.tenant_id = o.tenant_id and x.document_id = o.id) <> 'removed'
+                    and not exists (select 1 from document_erasures x where x.tenant_id = o.tenant_id and x.document_id = o.id and x.kind = 'removal')) as is_same_file_used_elsewhere")
             // Evidence that came after the books of its day were closed.
             ->selectRaw('coalesce((select closed_through >= ? from financial_closings c where c.tenant_id = documents.tenant_id and c.created_at <= documents.created_at
                 order by number desc limit 1), false) as is_added_after_closing', [$transaction->transaction_date->toDateString()])
@@ -246,7 +271,7 @@ class DocumentAccess
 
         return [
             ...array_diff_key($document->toArray(), ['reason' => 1, 'is_same_file_used_elsewhere' => 1]),
-            ...($rights['sensitive'] ? ['original_name' => $document->original_name] : []),
+            ...($rights['sensitive'] && $document->state !== 'deleted' ? ['original_name' => $document->original_name] : []),
             // It says something about the content.
             ...($mayOpen ? ['reason' => $document->reason] : []),
             // A warning for whoever decides. Where else it was used is not said, because they may not see that.

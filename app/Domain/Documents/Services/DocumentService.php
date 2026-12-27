@@ -16,6 +16,7 @@ use App\Domain\SocialAssessment\Services\ChecksInput;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
@@ -107,7 +108,7 @@ class DocumentService
     }
 
     /** Whoever can see the transaction through one of its accounts, and may upload there. */
-    private function authorize(User $actor, FinancialTransaction $transaction): void
+    public function authorize(User $actor, FinancialTransaction $transaction): void
     {
         $isAllowed = $transaction->accounts()->get()->contains(fn (FinancialAccount $account) => Gate::forUser($actor)->allows(TransactionService::VIEW, $account)
             && Gate::forUser($actor)->allows(self::UPLOAD, $account));
@@ -122,12 +123,20 @@ class DocumentService
         // Keeps a draft from being cancelled meanwhile. Null once it is posted or cancelled, and then it stays so.
         $status = (FinancialTransaction::whereKey($transaction->id)->lockForUpdate()->first() ?? FinancialTransaction::findOrFail($transaction->id))->status;
         $this->ensure($status !== TransactionStatus::Cancelled, 'status', 'The transaction was cancelled.');
+        $states = $this->ensureRoomFor($transaction);
+        $this->ensure($states->count() < self::MAX_WITH_USELESS, 'file', 'Too many files of this transaction could not be used. It takes no more.');
+    }
+
+    /** @return Collection<int, string> The states of all its documents. */
+    public function ensureRoomFor(FinancialTransaction $transaction): Collection
+    {
         // The same lock as in PostgreSQL, which has the last word.
         DB::select('select pg_advisory_xact_lock(hashtextextended(?, 0))', ["financial_documents:{$transaction->id}"]);
         $states = DB::table('document_states as s')->join('financial_transaction_documents as l', fn ($join) => $join->on('l.document_id', 's.document_id')->on('l.tenant_id', 's.tenant_id'))
             ->where('l.financial_transaction_id', $transaction->id)->pluck('s.state');
-        $this->ensure($states->diff(['infected', 'unscannable'])->count() < self::MAX_PER_TRANSACTION, 'file', 'A transaction has at most ten documents.');
-        $this->ensure($states->count() < self::MAX_WITH_USELESS, 'file', 'Too many files of this transaction could not be used. It takes no more.');
+        $this->ensure($states->diff(['infected', 'unscannable', 'removed', 'deleted'])->count() < self::MAX_PER_TRANSACTION, 'file', 'A transaction has at most ten documents.');
+
+        return $states;
     }
 
     /** Only for people to recognize the file. It is never part of a path. */

@@ -8,6 +8,7 @@ use App\Http\Controllers\Beneficiaries\BeneficiaryContactController;
 use App\Http\Controllers\Beneficiaries\BeneficiaryController;
 use App\Http\Controllers\Beneficiaries\FamilyController;
 use App\Http\Controllers\Beneficiaries\FamilyMembershipController;
+use App\Http\Controllers\Finance\DocumentKeepingController;
 use App\Http\Controllers\Finance\FinancialAccountController;
 use App\Http\Controllers\Finance\FinancialCategoryController;
 use App\Http\Controllers\Finance\FinancialClosingController;
@@ -187,6 +188,20 @@ Route::middleware('tenant')->group(function () {
             Route::get('/financial-transactions/{transaction}/evidence', 'show')->middleware('can:financial_transactions.view');
             Route::get('/financial-document-rules', 'rules');
             Route::post('/financial-document-rules', 'addRule');
+        });
+        // Authorized by the service.
+        Route::controller(DocumentKeepingController::class)->group(function () {
+            Route::post('/financial-documents/{document}/remove', 'remove')->whereUuid('document');
+            Route::post('/financial-documents/{document}/restore', 'restore')->whereUuid('document');
+            Route::post('/financial-documents/{document}/deletion', 'requestDeletion')->whereUuid('document');
+            Route::post('/financial-documents/{document}/deletion/confirm', 'confirmDeletion')->whereUuid('document');
+            Route::post('/financial-documents/{document}/deletion/decline', 'declineDeletion')->whereUuid('document');
+            Route::get('/financial-documents/deletion-requests', 'deletionRequests');
+            Route::get('/financial-documents/past-period', 'pastPeriod');
+            Route::get('/financial-transactions/{transaction}/document-hold', 'holds');
+            Route::post('/financial-transactions/{transaction}/document-hold', 'hold');
+            Route::get('/financial-document-periods', 'periods');
+            Route::post('/financial-document-periods', 'setPeriod');
         });
         Route::controller(FinancialSetupController::class)->prefix('/financial-setup')->group(function () {
             Route::get('/', 'show');

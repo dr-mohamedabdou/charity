@@ -36,8 +36,17 @@ trait InventedFiles
     /** Takes away what later migrations built on these tables, so that an earlier one can be tried by itself. */
     protected function dropWhatCameLater(): void
     {
+        $this->dropKeeping();
         DB::unprepared('DROP TRIGGER financial_transactions_evidence ON financial_transactions; DROP VIEW financial_transaction_requirements, document_evidence;
             DROP TABLE financial_evidence_checks, financial_document_rules, financial_document_decisions');
+    }
+
+    /** Leaves document_states as it was before anything could be deleted. */
+    protected function dropKeeping(): void
+    {
+        preg_match('/VIEW document_states.*?FROM documents d;/s', file_get_contents(database_path('migrations/2027_01_04_000001_create_document_tables.php')), $view);
+        DB::unprepared("CREATE OR REPLACE {$view[0]} DROP VIEW document_keeping, document_erasures_due, financial_document_hold_states;
+            DROP TABLE document_erasures, financial_document_periods, financial_document_holds, document_keeping_steps");
     }
 
     protected function eicar(): string

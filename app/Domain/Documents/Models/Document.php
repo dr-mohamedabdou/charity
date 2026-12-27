@@ -23,6 +23,6 @@ class Document extends Model
 
     protected function casts(): array
     {
-        return ['is_sensitive' => 'boolean', 'is_added_after_closing' => 'boolean', 'decided_at' => 'datetime', 'created_at' => 'datetime'];
+        return ['is_sensitive' => 'boolean', 'is_on_hold' => 'boolean', 'is_deletion_requested' => 'boolean', 'is_added_after_closing' => 'boolean', 'decided_at' => 'datetime', 'created_at' => 'datetime'];
     }
 }

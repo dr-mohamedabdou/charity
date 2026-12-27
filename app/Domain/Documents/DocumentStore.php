@@ -49,6 +49,12 @@ class DocumentStore
     public function read(string $tenantId, string $documentId, string $keyName, string $sha256): string
     {
         $key = $this->keys()[$keyName] ?? throw new DocumentKeyUnavailable("The key \"{$keyName}\" is not available.");
+
+        // It is written before the first file. Without it, the folder is not the one with the files, or was not restored completely.
+        if (! is_file($this->fingerprintPath($keyName))) {
+            throw new DocumentKeyUnavailable("The folder for documents lacks the file .key-{$keyName}. Is its disk mounted, and was it restored with its hidden files?");
+        }
+
         $this->ensureSameKey($keyName, $key);
         $file = @file_get_contents($this->path($tenantId, $documentId));
 
@@ -67,20 +73,18 @@ class DocumentStore
         return $contents;
     }
 
-    /** Whether there was a file. */
+    /** Also one that was set aside. Whether there was a file. */
     public function delete(string $tenantId, string $documentId): bool
     {
-        $path = $this->path($tenantId, $documentId);
+        $paths = array_filter([$this->path($tenantId, $documentId), $this->pathAside($tenantId, $documentId)], is_file(...));
 
-        if (! is_file($path)) {
-            return false;
+        foreach ($paths as $path) {
+            if (! @unlink($path)) {
+                throw new RuntimeException("The file of document {$documentId} could not be deleted.");
+            }
         }
 
-        if (! @unlink($path)) {
-            throw new RuntimeException("The file of document {$documentId} could not be deleted.");
-        }
-
-        return true;
+        return $paths !== [];
     }
 
     /** Refuses settings with which every file would fail. */
@@ -123,7 +127,7 @@ class DocumentStore
     public function setAside(string $tenantId, string $documentId): void
     {
         $path = $this->path($tenantId, $documentId);
-        $target = $this->root().strtolower("/.set-aside/{$tenantId}/{$documentId}");
+        $target = $this->pathAside($tenantId, $documentId);
         $this->ensureFolder(dirname($target));
 
         // The time tells when it was set aside.
@@ -221,6 +225,11 @@ class DocumentStore
         }
 
         return Storage::disk(self::DISK)->path(strtolower("{$tenantId}/{$documentId}"));
+    }
+
+    private function pathAside(string $tenantId, string $documentId): string
+    {
+        return Storage::disk(self::DISK)->path(strtolower(".set-aside/{$tenantId}/{$documentId}"));
     }
 
     private function label(string $tenantId, string $documentId, string $keyName): string

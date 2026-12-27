@@ -17,7 +17,7 @@ reversals, 6C.0 closing of books, 6C.1 setup and payments of assistance, 6C.2 re
 | Deliveries dated in closed books? | Refused |
 | Foreign currency? | Later; accounts are in the organization's currency |
 | Must an organization use finance? | No, but once set up, every delivery of money needs a payment |
-| Documents? | Last, in 6D. [Design](../architecture/financial-documents-design.md) approved 2026-12-27; [built so far](../documents.md): 6D.1 to 6D.4, all but keeping, deleting and restoring files |
+| Documents? | Last, in 6D. [Design](../architecture/financial-documents-design.md) approved 2026-12-27; [built so far](../documents.md): 6D.1 to 6D.5, all but the independent review |
 | Separate lines and expenses tables? | No; one row per transaction, so a transfer cannot be half saved |
 
 ## Scope change: closing of books moved from 6B to 6C
@@ -107,3 +107,9 @@ were built last.
 - PostgreSQL also checks the permissions of whoever decides on a document, which goes beyond the design. It still cannot know whether that person sent the request.
 - A withdrawn document never counts again, but a rejected one can be accepted after a second look. The design left the second open.
 - Approved after the review of 6D.4: a mistake leaves the list of missing evidence once its correction is posted. The design kept every transaction there until a document is accepted; a refunded one still stays.
+- Documents, 6D.5: the period is counted from the date of the transaction plus one more year, because no organization has told the system when its financial year ends. So documents are never listed too early, but up to a year late.
+- Without a period, documents of posted transactions are never listed as no longer needed. A number of years that nobody confirmed would look like advice.
+- Holds and the period need `financial_documents.manage_rules` for the whole organization, a permission that exists. The design named none. Whoever asks for deletion can therefore be kept from releasing a hold.
+- A file whose deletion is confirmed is deleted by the program that scans, because the web server must not decide what is gone; and until then a hold still saves it.
+- The name of a deleted file is replaced in its record. The design only said that the record stays; but the name often is the personal detail that had to go.
+- The list of deleted documents is a file outside the database, because anything inside it goes back in time with a backup.

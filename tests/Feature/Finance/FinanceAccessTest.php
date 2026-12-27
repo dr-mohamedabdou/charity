@@ -37,7 +37,7 @@ class FinanceAccessTest extends FinanceTestCase
         foreach ($this->routes() as [, $method, $path, $data]) {
             $response = $this->send($user, $method, $path, $data);
             match (true) {
-                in_array([$method, $path], [['GET', '/financial-accounts'], ['GET', '/financial-transactions'], ['GET', '/financial-documents/missing']], true) => $response->assertOk()->assertJsonPath('total', 0),
+                in_array([$method, $path], [['GET', '/financial-accounts'], ['GET', '/financial-transactions'], ['GET', '/financial-documents/missing'], ['GET', '/financial-documents/deletion-requests'], ['GET', '/financial-documents/past-period']], true) => $response->assertOk()->assertJsonPath('total', 0),
                 [$method, $path] === ['GET', '/financial-categories'] => $response->assertOk(),
                 $path === '/financial-reports/balances' => $response->assertOk()->assertJsonPath('accounts', []),
                 Str::startsWith($path, '/financial-reports/') => $response->assertOk()->assertJsonPath('branches', []),
@@ -286,6 +286,17 @@ class FinanceAccessTest extends FinanceTestCase
             [[...$view, 'financial_documents.view', 'financial_documents.view_sensitive', 'financial_documents.accept'], 'POST', "{$document}/withdraw", ['reason' => 'x']],
             [[...$view, 'financial_documents.view'], 'GET', '/financial-documents/missing', []],
             [$view, 'GET', "{$transaction}/evidence", []],
+            [[...$view, 'financial_documents.upload'], 'POST', "{$document}/remove", []],
+            [[...$view, 'financial_documents.upload'], 'POST', "{$document}/restore", []],
+            [[...$view, 'financial_documents.view', 'financial_documents.view_sensitive', 'financial_documents.delete'], 'POST', "{$document}/deletion", ['ground' => 'must_not_be_here', 'reason' => 'x']],
+            [[...$view, 'financial_documents.view', 'financial_documents.view_sensitive', 'financial_documents.delete'], 'POST', "{$document}/deletion/confirm", ['request_id' => (string) Str::uuid()]],
+            [[...$view, 'financial_documents.view', 'financial_documents.view_sensitive', 'financial_documents.delete'], 'POST', "{$document}/deletion/decline", ['request_id' => (string) Str::uuid(), 'reason' => 'x']],
+            [[...$view, 'financial_documents.view', 'financial_documents.delete'], 'GET', '/financial-documents/deletion-requests', []],
+            [[...$view, 'financial_documents.view', 'financial_documents.delete'], 'GET', '/financial-documents/past-period', []],
+            [[...$view, 'financial_documents.view', 'financial_documents.manage_rules'], 'GET', "{$transaction}/document-hold", []],
+            [[...$view, 'financial_documents.view', 'financial_documents.manage_rules'], 'POST', "{$transaction}/document-hold", ['is_on_hold' => true, 'reason' => 'x']],
+            [['financial_documents.manage_rules'], 'GET', '/financial-document-periods', []],
+            [['financial_documents.manage_rules'], 'POST', '/financial-document-periods', ['years' => 5]],
             [['financial_documents.manage_rules'], 'GET', '/financial-document-rules', []],
             [['financial_documents.manage_rules'], 'POST', '/financial-document-rules', ['kind' => 'expense', 'amount_from' => 0, 'mode' => 'follow_up']],
         ];

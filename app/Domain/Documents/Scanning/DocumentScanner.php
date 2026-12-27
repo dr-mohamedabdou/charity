@@ -9,7 +9,6 @@ use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
 use Throwable;
@@ -20,6 +19,8 @@ use Throwable;
  */
 class DocumentScanner
 {
+    use WorksAsScanner;
+
     public const ATTEMPTS = 5;
 
     /** Between attempts that failed: together about a day. */
@@ -226,22 +227,6 @@ class DocumentScanner
             SQL, ['{'.implode(',', $seen).'}']));
     }
 
-    /** @return list<string> */
-    private function tenants(): array
-    {
-        return array_column($this->database()->select('select id from list_tenants_for_scanning() as id'), 'id');
-    }
-
-    private function within(string $tenant, Closure $callback): mixed
-    {
-        return $this->database()->transaction(function (Connection $database) use ($tenant, $callback) {
-            // Compiling these short queries takes longer than running them.
-            $database->select("select set_config('app.current_tenant_id', ?, true), set_config('jit', 'off', true)", [$tenant]);
-
-            return $callback($database);
-        });
-    }
-
     /** One process at a time for each kind of work, so that a nightly run does not hold up new files. */
     private function alone(string $work, Closure $callback): ?int
     {
@@ -256,10 +241,5 @@ class DocumentScanner
         } finally {
             $this->database()->select('select pg_advisory_unlock(hashtextextended(?, 0))', [$lock]);
         }
-    }
-
-    private function database(): Connection
-    {
-        return DB::connection('pgsql_scanner');
     }
 }

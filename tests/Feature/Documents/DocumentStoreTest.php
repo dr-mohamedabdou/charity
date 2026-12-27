@@ -139,22 +139,23 @@ class DocumentStoreTest extends TestCase
     public function test_a_file_that_cannot_be_opened_is_unreadable_and_no_crash(): void
     {
         $this->store()->write($this->tenant, $this->id, self::CONTENTS);
-        Storage::disk('documents')->delete('.key-first');
-        // Permissions would not stop root, but a limit does. Loaded before, because classes are files, too.
-        class_exists(DocumentUnreadable::class);
-        $store = $this->store();
-        $limit = posix_getrlimit(POSIX_RLIMIT_NOFILE);
-        $hard = $limit[1] === 'unlimited' ? -1 : (int) $limit[1];
-        $this->assertTrue(posix_setrlimit(POSIX_RLIMIT_NOFILE, 0, $hard));
+        // Permissions would not stop root, but a link to itself does.
+        $path = Storage::disk('documents')->path("{$this->tenant}/{$this->id}");
+        unlink($path);
+        symlink($path, $path);
+        $read = fn () => $this->store()->read($this->tenant, $this->id, 'first', hash('sha256', self::CONTENTS));
         try {
-            $store->read($this->tenant, $this->id, 'first', hash('sha256', self::CONTENTS));
+            $read();
             $result = null;
         } catch (Throwable $e) {
             $result = $e::class;
-        } finally {
-            posix_setrlimit(POSIX_RLIMIT_NOFILE, (int) $limit[0], $hard);
         }
+        unlink($path);
         $this->assertSame(DocumentUnreadable::class, $result);
+
+        // Not the fault of the file, if the folder is another one or was restored without its hidden files.
+        Storage::disk('documents')->delete('.key-first');
+        $this->assertFails(DocumentKeyUnavailable::class, $read);
     }
 
     public function test_a_folder_that_cannot_be_used_is_noticed(): void

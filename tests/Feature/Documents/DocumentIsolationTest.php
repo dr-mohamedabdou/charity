@@ -180,9 +180,16 @@ class DocumentIsolationTest extends FinanceTestCase
             group by c.relname order by c.relname
             SQL);
         $this->assertSame([
+            ['document_erasures', 'document_id tenant_id kind created_at', 'document_id tenant_id kind', false],
+            ['document_erasures_due', 'tenant_id document_id kind', null, false],
+            // Neither who decided nor why.
+            ['document_keeping_steps', 'tenant_id document_id step created_at', null, false],
             ['document_scans', 'id tenant_id document_id result sha256 finding scanner signatures_at scanned_at', 'id tenant_id document_id result sha256 finding scanner signatures_at', false],
             ['document_states', 'tenant_id document_id state', null, false],
             ['documents', 'id tenant_id storage encryption_key mime_type size_bytes sha256 created_at', null, false],
+            ['financial_document_hold_states', 'tenant_id financial_transaction_id', null, false],
+            ['financial_document_holds', 'tenant_id financial_transaction_id step created_at', null, false],
+            ['financial_transaction_documents', 'document_id tenant_id financial_transaction_id', null, false],
         ], array_map(fn ($row) => array_values((array) $row), $granted));
         $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->as('pgsql_scanner', $this->tenantA, fn ($db) => $db->table('documents')->pluck('original_name')));
         $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => DB::connection('pgsql_scanner')->select("select * from resolve_tenant_by_slug('charity-a')"));
@@ -192,6 +199,7 @@ class DocumentIsolationTest extends FinanceTestCase
             where pronamespace = 'public'::regnamespace and prosecdef and has_function_privilege(oid, 'EXECUTE') order by proname"), 'proname');
         $this->assertSame(['list_tenants_for_scanning'], $callable('pgsql_scanner'));
         $this->assertNotContains('list_tenants_for_scanning', $callable('pgsql'));
+        $this->assertNotContains('erase_document_name', $callable('pgsql'));
         $ids = [$this->tenantA->id, $this->tenantB->id];
         $this->assertEqualsCanonicalizing($ids, array_intersect(array_column(DB::connection('pgsql_scanner')->select('select id from list_tenants_for_scanning() as id'), 'id'), $ids));
     }

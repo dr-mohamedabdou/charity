@@ -450,7 +450,7 @@ really handed over, and changes that protect people: users who were deactivated,
 passwords that were changed come back as they were. So does support that was stopped since: a request that was closed because
 its approval was in doubt is `approved` again, and a decision that a family is no longer eligible is gone. The backup holds
 only the database, not the `.env` file, the security logs, or the roles `charity_owner`, `charity_app` and `charity_scanner` with their
-passwords. It also lacks uploaded [documents](documents.md) and their key; this guide does not cover those yet.
+passwords. It also lacks uploaded [documents](documents.md) and their key. If there are any, each step has [additions](documents.md#after-going-back-to-a-backup); read them **before step 1**.
 
 **A restore that ends without an error does not mean that the database is ready.** The application stays closed until step 7.
 
