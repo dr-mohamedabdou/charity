@@ -77,7 +77,8 @@ class AssistanceDocumentTest extends PaymentTestCase
         $wrong = $deliver();
         $this->act(DistributionService::class, 'reverse', $this->reverser(), $wrong, ['reason' => 'x', 'kind' => 'correction']);
         $this->assertSame(['follow_up', null], $modes($wrong->id));
-        $this->assertCount(3, $this->send($this->admin, 'GET', '/financial-documents/missing')->assertOk()->json('data'));
+        // The payment and its refund, but not the corrected mistake.
+        $this->assertCount(2, $this->send($this->admin, 'GET', '/financial-documents/missing')->assertOk()->json('data'));
     }
 
     /** Paid before finance was set up, so its refund is income. */
@@ -106,7 +107,9 @@ class AssistanceDocumentTest extends PaymentTestCase
             [$own, $id] = [['tenant_id' => $this->tenantA->id], (string) Str::uuid()];
             DB::table('documents')->insert([...$own, 'id' => $id, 'storage' => 'local', 'encryption_key' => 'test', 'original_name' => 'x.pdf', 'mime_type' => 'application/pdf',
                 'size_bytes' => 5, 'sha256' => str_repeat('a', 64), 'client_reference' => (string) Str::uuid(), 'uploaded_by_user_id' => $this->admin->id]);
-            DB::table('document_events')->insert([...$own, 'document_id' => $id, 'event' => 'marked_ordinary', 'actor_user_id' => $by]);
+            foreach (['uploaded' => $this->admin->id, 'marked_ordinary' => $by] as $event => $user) {
+                DB::table('document_events')->insert([...$own, 'document_id' => $id, 'event' => $event, 'actor_user_id' => $user]);
+            }
             DB::table('financial_transaction_documents')->insert([...$own, 'document_id' => $id, 'financial_transaction_id' => $transaction]);
 
             return $id;

@@ -299,6 +299,7 @@ class FinanceAccessTest extends FinanceTestCase
             DB::table('documents')->insert([...$own, 'id' => $id, 'storage' => 'local', 'encryption_key' => 'test', 'original_name' => 'x.pdf', 'mime_type' => 'application/pdf',
                 'size_bytes' => 5, 'sha256' => str_repeat('a', 64), 'client_reference' => (string) Str::uuid(), 'uploaded_by_user_id' => $this->admin->id]);
             DB::table('financial_transaction_documents')->insert([...$own, 'document_id' => $id, 'financial_transaction_id' => $transaction]);
+            DB::table('document_events')->insert([...$own, 'document_id' => $id, 'event' => 'uploaded', 'actor_user_id' => $this->admin->id]);
 
             return $id;
         });

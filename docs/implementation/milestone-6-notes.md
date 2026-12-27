@@ -106,4 +106,4 @@ were built last.
   document was accepted for a smaller one.
 - PostgreSQL also checks the permissions of whoever decides on a document, which goes beyond the design. It still cannot know whether that person sent the request.
 - A withdrawn document never counts again, but a rejected one can be accepted after a second look. The design left the second open.
-- A reversed transaction without evidence stays in the list of what is missing, as the design says, but is marked. Whether corrected mistakes should leave it is open.
+- Approved after the review of 6D.4: a mistake leaves the list of missing evidence once its correction is posted. The design kept every transaction there until a document is accepted; a refunded one still stays.

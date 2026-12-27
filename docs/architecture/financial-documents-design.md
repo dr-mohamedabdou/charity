@@ -147,7 +147,7 @@ A rule has a type of transaction, an amount from which it applies, and one of th
 | Mode | Posting | Afterwards |
 |---|---|---|
 | **None** (when no rule exists) | Allowed | Documents can still be added |
-| **Follow up** | Allowed | Listed as missing until one is accepted, with the number of days |
+| **Follow up** | Allowed | Listed as missing until one is accepted, with the number of days. Changed after the review of 6D.4: or until it is corrected as a mistake |
 | **Before posting** | Refused by PostgreSQL without an accepted document | |
 
 - **There is no "post anyway" button.** An exception for urgent cases becomes the usual way. If the evidence normally comes later, "follow up" is the right mode.

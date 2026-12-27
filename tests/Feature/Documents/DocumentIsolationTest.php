@@ -73,14 +73,14 @@ class DocumentIsolationTest extends FinanceTestCase
     {
         $foreign = fn (array $row) => ['tenant_id' => $this->tenantB->id, ...$row];
         $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->upload(document: $foreign(['uploaded_by_user_id' => $this->b['user']])));
-        $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->event($this->b['document'], $foreign(['actor_user_id' => $this->b['user']])));
+        $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->event($this->b['document'], $foreign(['event' => 'uploaded', 'actor_user_id' => $this->b['user']])));
         $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->scan($this->b['document'], 'failed', $foreign([])));
         $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->upload(link: $foreign(['financial_transaction_id' => $this->b['transaction']])));
 
         // A row of this tenant that names something of the other one.
         $this->assertSqlState(self::FOREIGN_KEY, fn () => $this->upload(document: ['uploaded_by_user_id' => $this->b['user']]));
         $this->assertSqlState(self::FOREIGN_KEY, fn () => $this->upload(link: ['financial_transaction_id' => $this->b['transaction']]));
-        $this->assertSqlState(self::FOREIGN_KEY, fn () => $this->event($this->b['document']));
+        $this->assertSqlState(self::FOREIGN_KEY, fn () => $this->event($this->b['document'], ['event' => 'uploaded']));
         $this->assertSqlState(self::FOREIGN_KEY, fn () => $this->event($this->a['document'], ['actor_user_id' => $this->b['user']]));
         $this->assertSqlState(self::FOREIGN_KEY, fn () => $this->scan($this->b['document'], 'failed'));
 
@@ -123,6 +123,9 @@ class DocumentIsolationTest extends FinanceTestCase
         // One upload, first of all, by the uploader.
         $this->assertSqlState(self::CHECK, fn () => $this->event($document, ['event' => 'uploaded']));
         $new = $this->upload();
+        foreach (['download_refused', 'marked_ordinary'] as $tooEarly) {
+            $this->assertSqlState(self::CHECK, fn () => $this->event($new, ['event' => $tooEarly, 'actor_user_id' => $someone]));
+        }
         $this->assertSqlState(self::CHECK, fn () => $this->event($new, ['event' => 'uploaded', 'actor_user_id' => $someone]));
         $this->event($new, ['event' => 'uploaded']);
 

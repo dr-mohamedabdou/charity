@@ -124,6 +124,12 @@ class EvidenceTest extends FinanceTestCase
             $this->assertSqlState(self::CHECK, fn () => $this->decideDirectly($id, 'accepted', $user));
         }
 
+        // Nor someone who no longer has the account.
+        $former = $this->person('former', self::DECIDE);
+        $this->inA(fn () => DB::table('financial_account_assignments')->where('user_id', $former->id)->update(['ended_at' => now(), 'ended_by_user_id' => $this->admin->id]));
+        $this->accept($id, $former)->assertForbidden();
+        $this->assertSqlState(self::CHECK, fn () => $this->decideDirectly($id, 'accepted', $former));
+
         // An ordinary document needs no right to see sensitive ones.
         $ordinary = $this->person('ordinary', [...self::VIEW, 'financial_documents.accept']);
         $this->send($this->manager, 'POST', "/financial-documents/{$id}/sensitivity", ['is_sensitive' => false])->assertOk();
@@ -245,7 +251,9 @@ class EvidenceTest extends FinanceTestCase
         foreach ([['refund', 'before_posting'], ['assistance', 'before_posting'], ['correction', 'follow_up'], ['expense', 'later']] as [$kind, $wrong]) {
             $this->assertSqlState(self::CHECK, fn () => $this->ruleDirectly(['kind' => $kind, 'mode' => $wrong]));
         }
-        $this->assertSqlState(self::CHECK, fn () => $this->ruleDirectly(['amount_from' => -1]));
+        foreach ([-1, 'NaN'] as $wrong) {
+            $this->assertSqlState(self::CHECK, fn () => $this->ruleDirectly(['amount_from' => $wrong]));
+        }
 
         // For every branch, so only for people who reach all of them.
         $local = $this->person('local', ['financial_documents.manage_rules']);
@@ -293,15 +301,18 @@ class EvidenceTest extends FinanceTestCase
             $this->evidence($draft)->assertJsonPath('mode', $mode);
             $this->posting($draft, $this->poster)->assertOk();
         }
+        // It is asked for until the mistake is corrected.
+        $this->assertContains($opening->id, array_column($this->missing($this->admin), 'id'));
         // A wrong opening balance and the right one, posted together.
         $wrong = $this->reversed($opening);
+        $this->assertContains($opening->id, array_column($this->missing($this->admin), 'id'));
         $right = $this->opening($second, 90);
         $together = fn () => $this->send($this->poster, 'POST', "/financial-transactions/{$right->id}/post", ['version' => 1, 'with_reversal_id' => $wrong->id]);
         $together()->assertJsonValidationErrors('documents');
         $this->accept($this->clean($right))->assertOk();
         $together()->assertOk();
 
-        $this->assertEqualsCanonicalizing([$opening->id, $refund->id], array_column($this->missing($this->admin), 'id'));
+        $this->assertSame([$refund->id], array_column($this->missing($this->admin), 'id'));
     }
 
     public function test_missing_evidence_is_listed_for_ones_accounts_only(): void
@@ -466,6 +477,71 @@ class EvidenceTest extends FinanceTestCase
         $this->assertSame('refused', $this->outcome($process));
     }
 
+    /** The scan is saved between the application's own checks and those of PostgreSQL. */
+    public function test_a_finding_at_the_last_moment_is_explained(): void
+    {
+        $this->rule('expense', 0, 'before_posting');
+        $expense = $this->expense();
+        [$first, $second] = [$this->clean($expense), $this->clean($expense)];
+        $scan = null;
+        DB::listen(function ($query) use (&$scan) {
+            if ($scan !== null && $query->connectionName === 'pgsql' && str_contains($query->sql, $scan[1])) {
+                [$id, $scan] = [$scan[0], null];
+                $this->scan($id, 'infected');
+            }
+        });
+        $scan = [$first, 'from "document_states"'];
+        $this->accept($first)->assertJsonValidationErrors('document');
+        $this->assertNull($scan);
+        $this->accept($second)->assertOk();
+        $scan = [$second, 'select exists(select * from "document_evidence"'];
+        $this->posting($expense)->assertJsonValidationErrors('documents');
+        $this->assertNull($scan);
+        $this->assertSame('draft', $this->fresh($expense)->status->value);
+    }
+
+    public function test_a_decision_of_a_transaction_that_began_earlier_is_still_the_latest(): void
+    {
+        $this->rule('expense', 0, 'before_posting');
+        $expense = $this->expense();
+        $id = $this->clean($expense);
+        $other = $this->connect();
+        $this->accept($id)->assertOk();
+        pg_insert($other, 'financial_document_decisions', $this->decision($id, 'rejected', $this->manager)) ?: $this->fail(pg_last_error($other));
+        pg_query($other, 'commit');
+        $this->assertSame('rejected', $this->list($expense)[0]['decision']);
+        $this->posting($expense)->assertJsonValidationErrors('documents');
+    }
+
+    public function test_nothing_is_posted_if_the_evidence_cannot_be_checked(): void
+    {
+        $draft = $this->draft(null, $this->box, 5);
+        $owner = $this->owner();
+        $owner->beginTransaction();
+        try {
+            $owner->select("select set_config('app.current_tenant_id', ?, true)", [$this->tenantA->id]);
+            $definition = rtrim($owner->scalar("select pg_get_viewdef('financial_transaction_requirements'::regclass)"), '; ');
+            $owner->statement("create or replace view financial_transaction_requirements as select * from ({$definition}) q where false");
+            $owner->table('financial_transactions')->where('id', $draft)->update(['status' => 'posted', 'transaction_number' => 99, 'posted_by_user_id' => $this->poster->id, 'posted_at' => now()]);
+            $this->fail('It was posted.');
+        } catch (QueryException $e) {
+            $this->assertStringContainsString('could not be checked', $e->getMessage());
+        } finally {
+            $owner->rollBack();
+        }
+    }
+
+    public function test_whether_there_is_evidence_is_told_only_to_people_who_may_see_documents(): void
+    {
+        $this->rule('expense', 0, 'follow_up');
+        $expense = $this->expense();
+        $this->accept($this->clean($expense))->assertOk();
+        $viewer = $this->person('viewer', ['financial_transactions.view']);
+        $this->evidence($expense, $viewer)->assertExactJson(['mode' => 'follow_up']);
+        $this->posting($expense)->assertOk();
+        $this->evidence($expense, $viewer)->assertExactJson(['mode' => 'follow_up']);
+    }
+
     public function test_a_new_rule_and_a_posting_at_once(): void
     {
         [$first, $second] = [$this->expense(), $this->expense()];
@@ -597,6 +673,27 @@ class EvidenceTest extends FinanceTestCase
         $this->setUp();
         $this->rule('expense', 0, 'none');
         $this->assertStringContainsString('financial_document_rules_none_check', $refusal());
+    }
+
+    public function test_histories_begin_with_the_upload_again_after_undoing_that_rule_and_back(): void
+    {
+        $migration = require database_path('migrations/2027_01_09_000001_begin_document_histories_with_the_upload.php');
+        $default = DB::getDefaultConnection();
+        DB::setDefaultConnection('pgsql_owner');
+        try {
+            // What the migrations before it refuse.
+            $this->assertSqlState(self::CHECK, fn () => DB::transaction(fn () => $migration->down()));
+            DB::statement('TRUNCATE tenants CASCADE');
+            DB::transaction(function () use ($migration) {
+                $before = $this->protections();
+                $migration->down();
+                $this->assertStringNotContainsString('begins with the upload', $this->protections());
+                $migration->up();
+                $this->assertSame($before, $this->protections());
+            });
+        } finally {
+            DB::setDefaultConnection($default);
+        }
     }
 
     private function protections(): string

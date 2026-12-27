@@ -86,10 +86,11 @@ class EvidenceRequirements
         $mode = $transaction->status === TransactionStatus::Draft
             ? DB::table('financial_transaction_requirements')->where('financial_transaction_id', $transaction->id)->value('mode') : $check?->mode;
 
-        return [
-            'mode' => $mode ?? 'none', 'was_met_at_posting' => $check?->is_met,
+        // Whether there are documents is for people who may see them.
+        return ['mode' => $mode ?? 'none', ...($this->access->hasPermission($actor, DocumentAccess::VIEW) ? [
+            'was_met_at_posting' => $check?->is_met,
             'has_evidence' => DB::table('document_evidence')->where('financial_transaction_id', $transaction->id)->where('counts', true)->exists(),
-        ];
+        ] : [])];
     }
 
     /** Posted transactions of one's accounts that need evidence and have none, oldest first. */
@@ -115,11 +116,15 @@ class EvidenceRequirements
             ->when($before, fn (Builder $query, string $day) => $query->where('t.transaction_date', '>', $day))->count();
     }
 
+    /** Except mistakes that were corrected. */
     private function withoutEvidence(): Builder
     {
         return DB::table('financial_evidence_checks as c')
             ->join('financial_transactions as t', fn ($join) => $join->on('t.tenant_id', 'c.tenant_id')->on('t.id', 'c.financial_transaction_id'))
             ->where('c.mode', '<>', 'none')
+            // Nobody has a receipt for a mistake.
+            ->whereRaw("not exists (select 1 from financial_transactions m where m.tenant_id = c.tenant_id and m.reverses_transaction_id = c.financial_transaction_id
+                and m.status = 'posted' and m.reversal_kind = 'correction')")
             ->whereRaw('not exists (select 1 from document_evidence e where e.tenant_id = c.tenant_id and e.financial_transaction_id = c.financial_transaction_id and e.counts)');
     }
 

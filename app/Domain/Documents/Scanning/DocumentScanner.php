@@ -54,11 +54,12 @@ class DocumentScanner
     /** Files of the last 30 days once more, because newer signatures may find what was missed. */
     public function scanRecent(int $seconds): ?int
     {
-        return $this->alone('recent', fn () => $this->scan('recent', "state in ('clean', 'unscannable') and d.created_at > now() - interval '30 days' and tries.last < now() - interval '12 hours'", $seconds));
+        // Those that wait longest first. By age, a night without enough time would always scan the same ones.
+        return $this->alone('recent', fn () => $this->scan('recent', "state in ('clean', 'unscannable') and d.created_at > now() - interval '30 days' and tries.last < now() - interval '12 hours'", $seconds, 'tries.last'));
     }
 
     /** One file of each organization in turn, also from one run to the next, so that nobody has to wait for all files of another. */
-    private function scan(string $work, string $due, int $seconds): int
+    private function scan(string $work, string $due, int $seconds, string $order = 'd.created_at'): int
     {
         $until = now()->addSeconds($seconds);
         $evidence = $checked = null;
@@ -76,7 +77,7 @@ class DocumentScanner
             // Before looking, also if there is nothing to do. Otherwise the next run would begin at the same place and get no further.
             Cache::forever("documents.served_last.{$work}", $tenant);
             $reached[$tenant] = true;
-            $document = $this->next($tenant, $due, $seen[$tenant] ?? []);
+            $document = $this->next($tenant, $due, $seen[$tenant] ?? [], $order);
 
             if ($document === null) {
                 continue;
@@ -93,7 +94,10 @@ class DocumentScanner
             $scanned += (int) $this->scanOne($document, $evidence);
         }
 
-        if (count($reached) < count($tenants)) {
+        // New files that are left are next within a minute. Those of the nightly run have to wait for another night.
+        $isLeft = fn (string $tenant) => $this->next($tenant, $due, $seen[$tenant] ?? [], $order) !== null;
+
+        if (count($reached) < count($tenants) || ($work === 'recent' && collect($queue)->contains($isLeft))) {
             $this->warn('document_scanner.out_of_time', ['work' => $work]);
         }
 
@@ -212,13 +216,13 @@ class DocumentScanner
         }
     }
 
-    private function next(string $tenant, string $due, array $seen): ?object
+    private function next(string $tenant, string $due, array $seen, string $order): ?object
     {
         return $this->within($tenant, fn (Connection $database) => $database->selectOne(<<<SQL
             select d.id, d.tenant_id, d.encryption_key, d.sha256, s.state
             from documents d join document_states s on s.tenant_id = d.tenant_id and s.document_id = d.id
             cross join lateral (select count(*)::int as count, max(scanned_at) as last from document_scans a where a.tenant_id = d.tenant_id and a.document_id = d.id) tries
-            where ({$due}) and d.id <> all (?::uuid[]) order by d.created_at, d.id limit 1
+            where ({$due}) and d.id <> all (?::uuid[]) order by {$order}, d.id limit 1
             SQL, ['{'.implode(',', $seen).'}']));
     }
 

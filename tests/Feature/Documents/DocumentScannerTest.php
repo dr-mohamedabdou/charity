@@ -12,6 +12,7 @@ use App\Domain\Tenancy\Models\Tenant;
 use App\Domain\Tenancy\TenantStatus;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -249,6 +250,25 @@ class DocumentScannerTest extends FinanceTestCase
         $this->assertContains('document_scanner.out_of_time', $this->loggedEvents());
         $this->artisan('documents:scan')->expectsOutputToContain('Scanned: 1');
         $this->assertSame('clean', $this->state($id, $isA ? $this->tenantA : $this->tenantB));
+    }
+
+    /** Otherwise nights without enough time would scan the same files again and again. */
+    public function test_the_nightly_run_begins_with_what_waits_longest_and_says_if_something_is_left(): void
+    {
+        $ids = array_map(fn () => $this->upload('fine'), range(1, 3));
+        $this->artisan('documents:scan')->expectsOutputToContain('Scanned: 3');
+        $this->assertNotContains('document_scanner.out_of_time', $this->loggedEvents());
+        $counts = fn () => array_map(fn ($id) => count($this->scans($id)), $ids);
+        // It reaches every organization, and then has time for two files. The other organization has none.
+        $this->scanner->during = fn () => $this->travel(1)->minutes();
+        foreach ([[1, 3], [2, 4], [3, 5], [4, 6]] as [$night, $sum]) {
+            array_map(fn ($id) => $this->age($id, '1 day'), $ids);
+            Cache::forget('documents.served_last.recent');
+            $this->artisan('documents:scan', ['--recent' => true, '--seconds' => 90]);
+            $this->assertLessThanOrEqual(1, max($counts()) - min($counts()), "Night {$night}");
+        }
+        $this->assertSame(3 + 2 * 4, array_sum($counts()));
+        $this->assertContains('document_scanner.out_of_time', $this->loggedEvents());
     }
 
     public function test_failed_attempts_are_repeated_with_pauses_and_then_given_up(): void

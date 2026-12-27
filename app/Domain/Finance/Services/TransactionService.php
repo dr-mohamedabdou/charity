@@ -15,6 +15,7 @@ use App\Domain\Finance\TransactionType;
 use App\Domain\Identity\Models\User;
 use App\Domain\Tenancy\Models\Branch;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
@@ -89,39 +90,48 @@ class TransactionService extends FinanceService
      */
     public function post(User $actor, FinancialTransaction $transaction, array $attributes): FinancialTransaction
     {
-        return $this->transaction(function () use ($actor, $transaction, $attributes) {
-            $data = Validator::make($attributes, ['version' => ['required', 'integer'], 'with_reversal_id' => ['nullable', 'uuid']])->validate();
-            $transaction = $this->lockDraft($transaction);
-            $accounts = $this->lockAccounts($actor, self::POST, $transaction->accountIds());
-            $this->ensure((int) $data['version'] === $transaction->version, 'version', self::CHANGED);
-            $reversal = isset($data['with_reversal_id']) ? $this->lockReversedOpening($transaction, $data['with_reversal_id']) : null;
-            $drafts = array_values(array_filter([$reversal, $transaction]));
+        try {
+            return $this->transaction(function () use ($actor, $transaction, $attributes) {
+                $data = Validator::make($attributes, ['version' => ['required', 'integer'], 'with_reversal_id' => ['nullable', 'uuid']])->validate();
+                $transaction = $this->lockDraft($transaction);
+                $accounts = $this->lockAccounts($actor, self::POST, $transaction->accountIds());
+                $this->ensure((int) $data['version'] === $transaction->version, 'version', self::CHANGED);
+                $reversal = isset($data['with_reversal_id']) ? $this->lockReversedOpening($transaction, $data['with_reversal_id']) : null;
+                $drafts = array_values(array_filter([$reversal, $transaction]));
 
-            foreach ($drafts as $draft) {
-                if ($draft->needsTwoPeople() && $draft->recorded_by_user_id === $actor->id) {
-                    throw new AuthorizationException('Someone else must post what you recorded.');
+                foreach ($drafts as $draft) {
+                    if ($draft->needsTwoPeople() && $draft->recorded_by_user_id === $actor->id) {
+                        throw new AuthorizationException('Someone else must post what you recorded.');
+                    }
                 }
+
+                $this->ensureBooksAreOpen($drafts);
+                $accounts->each(fn (FinancialAccount $account) => $this->ensureCanTake($account, $transaction, $reversal));
+                $this->ensureHasEvidence($transaction);
+
+                if ($reversal !== null) {
+                    DB::statement('set constraints financial_transactions_posting deferred');
+                }
+
+                foreach ($drafts as $draft) {
+                    $this->markPosted($actor, $draft);
+                }
+
+                // Checks both now, not when the request ends.
+                if ($reversal !== null) {
+                    DB::statement('set constraints financial_transactions_posting immediate');
+                }
+
+                return $transaction->refresh();
+            }, 'status', self::CHANGED);
+        } catch (QueryException $e) {
+            // PostgreSQL has the last word: a scan may have found something in the evidence a moment ago.
+            if ($e->getCode() === '23514') {
+                $this->ensureHasEvidence($transaction);
             }
 
-            $this->ensureBooksAreOpen($drafts);
-            $accounts->each(fn (FinancialAccount $account) => $this->ensureCanTake($account, $transaction, $reversal));
-            $this->ensureHasEvidence($transaction);
-
-            if ($reversal !== null) {
-                DB::statement('set constraints financial_transactions_posting deferred');
-            }
-
-            foreach ($drafts as $draft) {
-                $this->markPosted($actor, $draft);
-            }
-
-            // Checks both now, not when the request ends.
-            if ($reversal !== null) {
-                DB::statement('set constraints financial_transactions_posting immediate');
-            }
-
-            return $transaction->refresh();
-        }, 'status', self::CHANGED);
+            throw $e;
+        }
     }
 
     /** By whoever recorded it, or someone who could post it. It stays visible. */

@@ -9,6 +9,7 @@ use App\Domain\Identity\Models\User;
 use App\Domain\Identity\Services\SecurityLog;
 use App\Domain\SocialAssessment\Services\ChecksInput;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 
@@ -21,6 +22,8 @@ class DocumentDecisions
     use ChecksInput;
 
     private const CHANGED = 'The transaction was changed since. Reload, and look at it again.';
+
+    private const CHECK_VIOLATION = '23514';
 
     public function __construct(private readonly DocumentAccess $access, private readonly SecurityLog $securityLog) {}
 
@@ -66,21 +69,35 @@ class DocumentDecisions
             throw new AuthorizationException('Someone decides who neither uploaded the document nor recorded the transaction.');
         }
 
-        DB::transaction(function () use ($actor, $document, $transaction, $decision, $check, $reason) {
-            // The same locks as in PostgreSQL. Null once it is posted or cancelled, and then it stays so.
-            $transaction = FinancialTransaction::whereKey($transaction->id)->lockForUpdate()->first() ?? $transaction->refresh();
-            DB::select('select pg_advisory_xact_lock(hashtextextended(?, 0))', ["financial_document_decisions:{$document->id}"]);
-            $present = DB::table('document_evidence')->where('document_id', $document->id)->first();
-            $this->ensure($transaction->status !== TransactionStatus::Cancelled, 'status', 'The transaction was cancelled.');
-            $this->ensure($present->decision !== 'withdrawn', 'document', 'A withdrawn document does not count again. Upload it once more if that was a mistake.');
-            $check($transaction, $present);
+        try {
+            DB::transaction(function () use ($actor, $document, $transaction, $decision, $check, $reason) {
+                // The same locks as in PostgreSQL. Null once it is posted or cancelled, and then it stays so.
+                $transaction = FinancialTransaction::whereKey($transaction->id)->lockForUpdate()->first() ?? $transaction->refresh();
+                DB::select('select pg_advisory_xact_lock(hashtextextended(?, 0))', ["financial_document_decisions:{$document->id}"]);
+                $present = $this->present($document);
+                $this->ensure($transaction->status !== TransactionStatus::Cancelled, 'status', 'The transaction was cancelled.');
+                $this->ensure($present->decision !== 'withdrawn', 'document', 'A withdrawn document does not count again. Upload it once more if that was a mistake.');
+                $check($transaction, $present);
 
-            DB::table('financial_document_decisions')->insert([
-                'tenant_id' => $document->tenant_id, 'document_id' => $document->id, 'decision' => $decision, 'transaction_version' => $transaction->version,
-                'reason' => $reason, 'decided_by_user_id' => $actor->id,
-            ]);
-        });
+                DB::table('financial_document_decisions')->insert([
+                    'tenant_id' => $document->tenant_id, 'document_id' => $document->id, 'decision' => $decision, 'transaction_version' => $transaction->version,
+                    'reason' => $reason, 'decided_by_user_id' => $actor->id,
+                ]);
+            });
+        } catch (QueryException $e) {
+            // PostgreSQL has the last word: a scan may have found something a moment ago. Then the check knows the reason now.
+            if ($e->getCode() === self::CHECK_VIOLATION) {
+                $check($transaction->refresh(), $this->present($document));
+            }
+
+            throw $e;
+        }
         $this->securityLog->changed("financial_document.{$decision}", ['actor_id' => $actor->id, 'entity_type' => 'financial_document', 'entity_id' => $document->id]);
+    }
+
+    private function present(Document $document): object
+    {
+        return DB::table('document_evidence')->where('document_id', $document->id)->first();
     }
 
     private function reason(array $attributes): string

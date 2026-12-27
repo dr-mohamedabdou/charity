@@ -46,7 +46,7 @@ and access to one of the transaction's accounts. Drafts and posted transactions 
 | Images over 100 million pixels | The size in the header. Nothing is unpacked |
 | Incomplete PDFs | The end is missing. **Damage in the middle is not noticed** |
 | PDFs with a password or restrictions | They have an entry `/Encrypt` |
-| More than 10 MB, or more than ten for a transaction | Before anything is saved. Files that are `infected` or `unscannable` do not count among the ten, but with them there are at most 30 |
+| More than 10 MB, or more than ten for a transaction | Before anything is saved. Files that are `infected` or `unscannable` do not count among the ten, but with them there are at most 30. If a later scan can read unscannable ones after all, a transaction can have more than ten usable documents |
 | More than 30 attempts a minute by a person, or 600 saved an hour by an organization | Refused attempts do not count for the organization |
 | Everything, once the disk is 85% full | `DOCUMENTS_MAX_DISK_USAGE` |
 
@@ -70,7 +70,7 @@ Before trusting it, each run that has work gives ClamAV three harmless files: th
 shows that it runs with the right settings, not that it finds every virus.** No scanner does.
 
 Organizations take turns, one file each, also from one run to the next. If the time was not enough to look at every organization, the next run goes on with the
-others, and the security log says `document_scanner.out_of_time`. If that is there often, raise `--seconds` in the service.
+others, and the security log says `document_scanner.out_of_time`. The nightly run begins with the files whose last scan is longest ago, and also says so if some of them are left. If that is there often, raise `--seconds` in the service.
 
 `GET /financial-documents/scanning` shows people with `financial_documents.manage_rules` and access to the whole organization how many files wait, whether one has
 waited for more than 15 minutes, how many were given up, and how many were infected; and the last 50 that are blocked, with their transactions. Only the
@@ -111,7 +111,7 @@ content is kept, which was approved as an exception to deleting infected files a
 | `POST /financial-documents/{document}/accept` with `version` | Makes a clean document count for its transaction. The version is that of the transaction, as the person saw it |
 | `POST /financial-documents/{document}/reject` with `reason` | Says that it is no evidence. Also takes back an acceptance, as long as the transaction is a draft |
 | `POST /financial-documents/{document}/withdraw` with `reason` | For accepted evidence that turns out to be wrong after posting. It never counts again; upload another one |
-| `GET /financial-transactions/{transaction}/evidence` | `mode`: for a draft what is needed now, for a posted one what was needed then. `has_evidence`: whether there is some now |
+| `GET /financial-transactions/{transaction}/evidence` | `mode`: for a draft what is needed now, for a posted one what was needed then. It needs only `financial_transactions.view`. With `financial_documents.view` also `has_evidence`, whether there is some now, and `was_met_at_posting` |
 | `GET /financial-documents/missing` | Posted transactions of one's accounts that need evidence and have none, oldest first |
 | `GET`, `POST /financial-document-rules` with `kind`, `amount_from`, `mode` | The rules, all there ever were, and a new one |
 
@@ -134,7 +134,7 @@ Without a rule, nothing is asked for. Each organization adds its own, with `fina
 |---|---|---|
 | `none` | Allowed | |
 | `follow_up` | Allowed | Listed as missing until a document is accepted |
-| `before_posting` | **Refused by PostgreSQL** without accepted evidence. There is no way around it | Listed if the evidence is withdrawn |
+| `before_posting` | **Refused by PostgreSQL** without accepted evidence. No permission changes that, but see [what it cannot prevent](#what-before_posting-cannot-prevent) | Listed if the evidence is withdrawn |
 
 | `kind` | Which | Modes |
 |---|---|---|
@@ -150,7 +150,13 @@ Without a rule, nothing is asked for. Each organization adds its own, with `fina
 - With `before_posting` for income, someone else must accept, although one person can otherwise post it.
 - A charity where only one person handles finance cannot use `before_posting`.
 - If the scanner is down for long, nothing can be accepted. Someone can add a rule with `follow_up` meanwhile; that stays on record.
-- A transaction that was reversed stays in the list, with `is_reversed`, until a document is accepted.
+- A mistake whose correction is posted leaves the list: nobody has a receipt for it. A refunded transaction stays, with `is_reversed`, until a document is accepted.
+
+#### What `before_posting` cannot prevent
+
+It applies to the kinds that it was set for. **Refunds never wait**, and may leave another account than the one that received the money. So one person could record and post an invented income,
+and with a second person's posting "refund" it from another account, without any document. Whoever uses `before_posting` for expenses or transfers should have **at least `follow_up` for
+`income` and `refund`**, so that both appear in the list of missing evidence, and look at it.
 
 **Closing the books** does not wait for evidence. Its answer says in `missing_evidence` how many transactions of the days just closed still lack it, in the whole
 organization. Documents can be added and accepted afterwards, because they change no figure.
@@ -244,6 +250,7 @@ and `2027_01_06_000001_open_documents` a view and two triggers. The code of 6D.3
 `2027_01_07_000001_strengthen_document_history` replaces that view and one trigger function, and adds a constraint and an index.
 `2027_01_08_000001_accept_documents_as_evidence` adds three tables, two views and two triggers on `financial_transactions`. **From then on each posting needs them**,
 but nothing else changes until an organization adds its first rule. The code of 6D.4 needs it: with the older database, nothing can be posted.
+`2027_01_09_000001_begin_document_histories_with_the_upload` adds one trigger.
 
 **3. Verify.** The query returns 7 rows, all `t`:
 

@@ -152,7 +152,7 @@ class BeforeSetupTest extends PaymentTestCase
             $this->owner()->select("select table_name, column_name from information_schema.columns where table_schema = 'public' order by 1, 2"),
             $this->owner()->select('select tgrelid::regclass::text, tgname from pg_trigger where not tgisinternal order by 1, 2'), $this->rows('financial_setups'), $this->rows('assistance_distributions')];
         $before = $state();
-        $this->assertSqlState('23514', fn () => Artisan::call('migrate:rollback', ['--database' => 'pgsql_owner', '--force' => true, '--step' => 8]));
+        $this->assertSqlState('23514', fn () => Artisan::call('migrate:rollback', ['--database' => 'pgsql_owner', '--force' => true, '--step' => 9]));
         $this->assertEquals($before, $state());
     }
 
@@ -206,7 +206,7 @@ class BeforeSetupTest extends PaymentTestCase
             $before = $read();
             $this->assertCount(4, $before[1]);
             $migrations = array_map(fn ($path) => require $path, [...glob(database_path('migrations/2026_12_31_*.php')), ...glob(database_path('migrations/2027_*.php'))]);
-            $this->assertCount(12, $migrations);
+            $this->assertCount(13, $migrations);
             array_map(fn ($migration) => $migration->down(), array_reverse($migrations));
             $this->assertEquals($before, $read());
             array_map(fn ($migration) => $migration->up(), $migrations);
