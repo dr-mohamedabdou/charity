@@ -677,6 +677,7 @@ class EvidenceTest extends FinanceTestCase
             $migration->up();
             $this->assertSame($before, $this->protections());
             (require database_path('migrations/2027_01_10_000001_keep_and_delete_documents.php'))->up();
+            (require database_path('migrations/2027_01_11_000001_strengthen_the_keeping_of_documents.php'))->up();
         });
         $this->setUp();
         $this->rule('expense', 0, 'none');
@@ -703,6 +704,7 @@ class EvidenceTest extends FinanceTestCase
                 $migration->up();
                 $this->assertSame($before, $this->protections());
                 (require database_path('migrations/2027_01_10_000001_keep_and_delete_documents.php'))->up();
+                (require database_path('migrations/2027_01_11_000001_strengthen_the_keeping_of_documents.php'))->up();
             });
         } finally {
             DB::setDefaultConnection($default);

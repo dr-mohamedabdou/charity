@@ -88,8 +88,9 @@ class DocumentAccess
         try {
             DB::transaction(fn () => $this->record($actor, $document, 'downloaded'));
         } catch (QueryException $e) {
-            // PostgreSQL has the last word: a scan may have found something a moment ago.
-            $e->getCode() === self::CHECK_VIOLATION ? $this->refuse($actor, $document, $this->reason('infected'), 409) : throw $e;
+            // PostgreSQL has the last word: a scan may have found something a moment ago, or somebody removed it.
+            $state = $e->getCode() === self::CHECK_VIOLATION ? DB::table('document_states')->where('document_id', $document->id)->value('state') : 'clean';
+            $state === 'clean' ? throw $e : $this->refuse($actor, $document, $this->reason($state), 409);
         }
 
         $this->securityLog->changed('financial_document.downloaded', $this->entity($actor, $document));
@@ -147,7 +148,7 @@ class DocumentAccess
             ->select('at', 'event', 'actor_user_id', 'result', 'finding', 'reason')->orderByDesc('at')->orderBy('id')->paginate(50);
     }
 
-    /** The latest that nobody can open, of those transactions whose documents this user may see. */
+    /** The latest that nobody can open, of those transactions whose documents this user may see. Infected ones also after they were removed or deleted. */
     public function blocked(User $actor): array
     {
         if (! $this->access->hasPermission($actor, TransactionService::VIEW) || ! $this->access->hasPermission($actor, self::VIEW)) {
@@ -159,10 +160,12 @@ class DocumentAccess
 
         return DB::table('document_states as s')
             ->join('financial_transaction_documents as l', fn ($join) => $join->on('l.document_id', 's.document_id')->on('l.tenant_id', 's.tenant_id'))
-            ->whereIn('s.state', ['infected', 'unscannable', 'failed'])->whereIn('l.financial_transaction_id', $transactions)
+            ->where(fn ($query) => $query->whereIn('s.state', ['unscannable', 'failed'])->orWhereExists(fn ($scans) => $scans->from('document_scans as i')
+                ->whereColumn('i.tenant_id', 's.tenant_id')->whereColumn('i.document_id', 's.document_id')->where('i.result', 'infected')))->whereIn('l.financial_transaction_id', $transactions)
             ->select('s.document_id as id', 'l.financial_transaction_id', 's.state')
             ->selectRaw("(select max(scanned_at) from document_scans a where a.tenant_id = s.tenant_id and a.document_id = s.document_id) as scanned_at,
-                exists (select 1 from document_scans c where c.tenant_id = s.tenant_id and c.document_id = s.document_id and c.result = 'clean') as was_clean")
+                exists (select 1 from document_scans c where c.tenant_id = s.tenant_id and c.document_id = s.document_id and c.result = 'clean') as was_clean,
+                exists (select 1 from document_scans i where i.tenant_id = s.tenant_id and i.document_id = s.document_id and i.result = 'infected') as is_infected")
             ->orderByDesc('scanned_at')->orderBy('id')->limit(50)->get()->all();
     }
 
@@ -266,6 +269,11 @@ class DocumentAccess
 
     private function present(User $actor, array $rights, FinancialTransaction $transaction, Document $document): array
     {
+        // Whoever may only upload learns no more than what became of the file.
+        if (! $rights['ordinary']) {
+            return [...array_intersect_key($document->toArray(), array_flip(['id', 'state', 'mime_type', 'size_bytes', 'created_at'])), 'can_download' => false, 'can_accept' => false];
+        }
+
         $mayOpen = $rights[$document->is_sensitive ? 'sensitive' : 'ordinary'];
         $mayDecide = $mayOpen && $rights['accept'] && ! in_array($actor->id, [$document->uploaded_by_user_id, $transaction->recorded_by_user_id], true);
 

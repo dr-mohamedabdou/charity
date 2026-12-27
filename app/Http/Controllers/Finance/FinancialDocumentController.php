@@ -76,7 +76,7 @@ class FinancialDocumentController extends Controller
             select count(*) filter (where s.state = 'waiting') as waiting, min(d.created_at) filter (where s.state = 'waiting') as waiting_since,
                 coalesce(bool_or(s.state = 'waiting' and d.created_at < now() - interval '15 minutes'), false) as is_delayed,
                 count(*) filter (where s.state = 'failed' and (select count(*) from document_scans a where a.tenant_id = d.tenant_id and a.document_id = d.id) >= ?) as gave_up,
-                count(*) filter (where s.state = 'infected') as infected
+                count(*) filter (where exists (select 1 from document_scans i where i.tenant_id = d.tenant_id and i.document_id = d.id and i.result = 'infected')) as infected
             from documents d join document_states s on s.tenant_id = d.tenant_id and s.document_id = d.id
             SQL, [DocumentScanner::ATTEMPTS]);
 

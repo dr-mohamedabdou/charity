@@ -4,7 +4,7 @@ Receipts, invoices and other evidence for financial transactions. The approved d
 [financial-documents-design.md](architecture/financial-documents-design.md). Code: `app/Domain/Documents`.
 
 **Files can be uploaded, are scanned, can be downloaded, count as evidence once someone accepted them, and can be removed, deleted and restored (phases 6D.1 to 6D.5).**
-**This is not permission to use real documents.** An independent review (6D.6) is still to come. And for each installation someone must have set up
+**This is not permission to use real documents.** The independent review (6D.6), by another AI agent, found mistakes that were fixed since; nobody has reviewed those fixes yet. And for each installation someone must have set up
 [backups of the files, the key and the list](#backups), carried out [one restore](#after-going-back-to-a-backup) with them, and had the
 [period](#how-long-documents-are-kept) confirmed.
 
@@ -66,7 +66,7 @@ A PDF may still contain scripts, links or other files. So it is only offered for
 | Nothing found | `clean` |
 | Something found | `infected`. The file is deleted at once; the record stays, with what was found |
 | Something found **later**, in a file that was clean before | `infected`, so blocked. The encrypted file **is kept**: it may be evidence, and the finding may be wrong |
-| Encrypted, or beyond a limit of ClamAV | `unscannable`. The nightly run and `--again` try it once more. The file is deleted after 7 days if it never was clean |
+| Encrypted, or beyond a limit of ClamAV | `unscannable`. The nightly run and `--again` try it once more. The file is deleted after 7 days if it never was clean, unless its transaction is [on hold](#removing-and-deleting) |
 | No answer about this file, not enough time, or the file cannot be read | `failed`. Four more attempts within a day, then only with `--again` |
 | The key is missing or wrong | Nothing is recorded, and files keep waiting |
 | ClamAV is off, its signatures are missing or almost 3 days old, or its settings hide something | Nothing is recorded, and files keep waiting |
@@ -78,7 +78,7 @@ Organizations take turns, one file each, also from one run to the next. If the t
 others, and the security log says `document_scanner.out_of_time`. The nightly run begins with the files whose last scan is longest ago, and also says so if some of them are left. If that is there often, raise `--seconds` in the service.
 
 `GET /financial-documents/scanning` shows people with `financial_documents.manage_rules` and access to the whole organization how many files wait, whether one has
-waited for more than 15 minutes, how many were given up, and how many were infected; and the last 50 that are blocked, with their transactions. Only the
+waited for more than 15 minutes, how many were given up, and how many were ever infected, also if they were removed or deleted since (`is_infected`); and the last 50 that are blocked, with their transactions. Only the
 numbers cover the whole organization: a document is named only to people who may see the documents of its transaction. The security log says `document_scanner.unavailable` at most
 every 15 minutes, only while files wait; `document_scanner.crashed` for anything unexpected; and `financial_document.contents_not_deleted` if an infected file
 could not be deleted. **Nobody gets a message**: there is no mail or notification in this system yet.
@@ -171,9 +171,9 @@ organization. Documents can be added and accepted afterwards, because they chang
 | Request | Does |
 |---|---|
 | `POST /financial-documents/{document}/remove` | Takes a wrong file out of a draft. Only its uploader can, with the permissions for uploading |
-| `POST /financial-documents/{document}/restore` | Brings it back within 30 days, unless the draft was cancelled. Anyone who may upload to the transaction. A place among the ten must be free |
+| `POST /financial-documents/{document}/restore` | Brings it back within 30 days, or later as long as the transaction is [on hold](#removing-and-deleting) and the file is there, unless the draft was cancelled. Anyone who may upload to the transaction. A place among the ten must be free |
 | `POST /financial-documents/{document}/deletion` with `ground`, `reason` | Asks for permanent deletion |
-| `POST /financial-documents/{document}/deletion/confirm` with `request_id` | **Another person** confirms it. This is final |
+| `POST /financial-documents/{document}/deletion/confirm` with `request_id` | **Another person** confirms it. This is final. Refused if whoever asked has lost the permission or the account since: decline it, and ask again |
 | `POST /financial-documents/{document}/deletion/decline` with `request_id`, `reason` | Declines it; also whoever asked. It can be asked for again |
 | `GET /financial-documents/deletion-requests` | What waits for a second person, in one's accounts, oldest first |
 | `GET /financial-documents/past-period` | Documents that [need not be kept any longer](#how-long-documents-are-kept) |
@@ -191,7 +191,7 @@ organization. Documents can be added and accepted afterwards, because they chang
   stay for good. So **do not write personal details into the reason.** The transaction does not change, but
   if a rule asks for evidence, it is listed as [missing](#rules) again.
 - **Deletion does not reach** copies that someone downloaded, nor [backups](#backups): there the file remains until they are deleted.
-- **On hold**, nothing of the transaction is removed or deleted, not even what was decided before, as long as the file is still there. For a dispute or an audit. It needs
+- **On hold**, nothing of the transaction is removed or deleted, not even what was decided before, as long as the file is still there. **One exception:** a file in which the first scan finds something is deleted at once all the same. For a dispute or an audit. It needs
   `financial_documents.manage_rules` for the whole organization, and the right to see the transaction's documents. A hold covers only this transaction, not its reversal.
 
 ### How long documents are kept
@@ -210,7 +210,7 @@ how long is right**; this software does not know the law. The latest period coun
 ### The list of deleted documents
 
 Before a file is deleted, its ID is written to a list, `DOCUMENTS_DELETION_LIST`. **Going back to a backup would otherwise bring back what people had deleted.** It holds a time, the ID of the organization and that of
-the document. If it cannot be written, nothing is deleted, and the security log says `financial_document.contents_not_deleted`. It must not be inside
+the document. If it cannot be written, or a line of it cannot be read, nothing is deleted for any organization; `documents:scan` ends with an error, and the security log says `financial_document.contents_not_deleted`. It must not be inside
 `DOCUMENTS_ROOT`. Never shorten it, and never replace it by an older copy.
 
 ### In the security log
@@ -258,9 +258,9 @@ deleted by the application, and times are set by PostgreSQL. The one exception: 
 | A history has only known events, begins with one upload by the uploader, and each entry is later than the last | Constraint, and trigger with a lock |
 | Which mark counts, also of two at the same moment | Trigger with a lock, and one view |
 | Only the uploader removes, only from a draft; it comes back only within 30 days and if there is room | Trigger that locks the draft |
-| Two different people delete, each with the permissions and an account; `period_over` only when it is | Trigger with a lock |
+| Two different people delete, each with the permissions and an account, also the first one still at the confirmation; `period_over` only when it is | Trigger with a lock |
 | On hold, nothing is removed, asked for, confirmed or deleted | Triggers with the same lock, also when the scanner's role says that a file is gone |
-| Only the program that deletes says that a file is gone, and only if that was decided. `listed`, for after a restore, it can say of any document | Privilege of `charity_scanner`, and trigger |
+| Only the program that deletes says that a file is gone, and only if that was decided. `listed`, for after a restore, it can say of any document, also of one on hold | Privilege of `charity_scanner`, and trigger |
 | A period is at least 5 years; periods and holds are set by someone with the permission for the whole organization | Constraint and triggers |
 | Posted transactions stay as they are | Nothing is added to `financial_transactions` |
 | No rollback once there is a document | The migration's `down()` |
@@ -314,7 +314,7 @@ and `2027_01_06_000001_open_documents` a view and two triggers. The code of 6D.3
 but nothing else changes until an organization adds its first rule. The code of 6D.4 needs it: with the older database, nothing can be posted.
 `2027_01_09_000001_begin_document_histories_with_the_upload` adds one trigger.
 `2027_01_10_000001_keep_and_delete_documents` adds four tables, three views and six functions, and replaces the view `document_states` and the function that limits the number of documents. The code of 6D.5 needs
-it: with the older database, documents cannot be uploaded, listed or scanned.
+it: with the older database, documents cannot be uploaded, listed or scanned. `2027_01_11_000001_strengthen_the_keeping_of_documents` replaces two of the functions.
 
 **3. Verify.** The query returns 11 rows, all `t`:
 
@@ -445,22 +445,23 @@ mistakes and SQL injection, not an intruder on that server.
 - Where they may be stored, also in which country, is one of the questions for a lawyer in the [design](architecture/financial-documents-design.md).
 - One copy must be out of reach of whoever breaks into the server.
 
-An example, as PostgreSQL's administrator and then as root, with the passphrase in a file that only root can read:
+An example, all as root, with the passphrase in a file that only root can read. Each makes a new file and gives it its name only once it is complete. **If a command ends with an error, there is no new backup**, so
+have someone told:
 
 ```bash
-(umask 077; set -o pipefail; pg_dump --format=custom charity | gpg --batch --pinentry-mode loopback --passphrase-file /root/backup-passphrase --symmetric --output database.dump.gpg)
+(umask 077; set -o pipefail; runuser -u postgres -- pg_dump --format=custom charity | gpg --batch --yes --pinentry-mode loopback --passphrase-file /root/backup-passphrase --symmetric --output database.dump.gpg.part && mv database.dump.gpg.part database.dump.gpg)
 ```
 
 ```bash
-(umask 077; set -o pipefail; tar --create --directory=/var/lib/charity/documents . | gpg --batch --pinentry-mode loopback --passphrase-file /root/backup-passphrase --symmetric --output documents.tar.gpg)
+(umask 077; set -o pipefail; tar --create --directory=/var/lib/charity/documents . | gpg --batch --yes --pinentry-mode loopback --passphrase-file /root/backup-passphrase --symmetric --output documents.tar.gpg.part && mv documents.tar.gpg.part documents.tar.gpg)
 ```
 
-**A backup that nobody has restored is only a hope.** Each night, `documents:check --contents` decrypts every file and compares it with its record. It changes nothing, ends with an error if a file is missing or damaged, and
+**A backup that nobody has restored is only a hope.** Each night, `documents:check --contents` decrypts every file and compares it with its record. It changes nothing, ends with an error if a file is missing or damaged, or still there although it was deleted, and
 names it there and in the security log, as `document_file.missing` or `.damaged`. If there are too many files for one night, run it with `--contents` once a week and without on the other days. Look at it before old backups are deleted: they may hold the last good copy.
 
 ## After going back to a backup
 
-This adds to [Going back to a backup](assistance.md#going-back-to-a-backup). Follow the steps there, with these additions. **Stop the four timers first**, and start them only at the very end.
+This adds to [Going back to a backup](assistance.md#going-back-to-a-backup). Follow the steps there, with these additions. Put the passphrase of the backups into `/root/backup-passphrase`, readable only by root. **Stop the four timers first**, and start them only at the very end.
 Do not run `documents:scan` before either, except with `--check`: it deletes what was decided to be deleted, and **the restored database does not know of a hold, or of a document brought back, since the backup.**
 
 **Before step 2: save the list** of deleted documents from the old server, if it can still be read. It is newer than any copy.
@@ -469,11 +470,16 @@ Do not run `documents:scan` before either, except with `--check`: it deletes wha
 
 ```bash
 install -d -o www-data -g www-data -m 700 /var/lib/charity/documents-restored
-gpg --decrypt documents.tar.gpg | tar --extract --preserve-permissions --directory=/var/lib/charity/documents-restored
+gpg --batch --pinentry-mode loopback --passphrase-file /root/backup-passphrase --decrypt documents.tar.gpg | tar --extract --preserve-permissions --directory=/var/lib/charity/documents-restored
 chown -R www-data:www-data /var/lib/charity/documents-restored
+mv /var/lib/charity/documents /var/lib/charity/documents-before-restore
+mv /var/lib/charity/documents-restored /var/lib/charity/documents
 ```
 
-If only the database was damaged, still do not use the present files without comparing them, as below. Put the key, `DOCUMENTS_ROOT` with the new folder, and
+The restored folder then has the old name, so that the settings and the backups go on using the right one. If the folder is a disk of its own, it cannot be renamed: then change `DOCUMENTS_ROOT` **and the command for the backup** instead.
+The backup of the database is decrypted in the same way, with `--output before-update.dump` and `database.dump.gpg`, and then used as the other guide says. That file is not encrypted: delete it afterwards.
+
+If only the database was damaged, still do not use the present files without comparing them, as below. Put the key, `DOCUMENTS_ROOT`, and
 `DOCUMENTS_DELETION_LIST` into `.env`, and the list in its place, owned by `www-data`. Run `php artisan config:clear`.
 
 **After step 5**, on the server that scans. Each like the commands in [step 9](#installing-this-version), with `systemd-run`, and go on only if it ends without an error:
@@ -481,8 +487,8 @@ If only the database was damaged, still do not use the present files without com
 | Command | Expect |
 |---|---|
 | `php artisan documents:scan --check` | "works". Otherwise the key, the folder or ClamAV is wrong |
-| `php artisan documents:delete-again` | Deletes everything on the list again. The number "On the list" must fit the list you saved |
-| `php artisan documents:check --contents` | `Missing or damaged: 0`. It names each file otherwise |
+| `php artisan documents:delete-again` | Shows which files on the list came back, and deletes nothing yet. "On the list" must be the number of lines of the list you saved. **If a wrong list were used, the wrong files would be gone for good.** If it is the right one, run it again with the `--confirm=` that it shows. Holds do not stop it, because these files were deleted before |
+| `php artisan documents:check --contents` | `Problems: 0`. It names each file otherwise. **Write down each line "the next run of documents:scan deletes"**: see step 6 |
 
 - **`delete-again` says that there is no list:** find it. Only if no document was ever deleted, make an empty file in its place. If the list is lost, look for `financial_document.contents_deleted` in the security logs since the backup:
   a line for each, made of the time, `tenant_id` and `entity_id`, separated by a space, is the list.
@@ -495,12 +501,14 @@ If only the database was damaged, still do not use the present files without com
 |---|---|
 | `financial_document_hold.placed`, `.released` | Place or release it again. The reason is in the old database |
 | `financial_document_period.set` | Set it again |
-| `financial_document.restored` | Bring it back again, if the restored database still calls it `removed` |
+| `financial_document.restored` | If the restored database still calls it `removed`, **first place its transaction on hold**, or the first run after the timers start can delete it for good. Then have it brought back, which works after the 30 days too while on hold, and then release the hold |
 | `financial_document.removed`, `.deletion_requested`, `.deletion_declined` | Ask the people to do it again, if it still matters |
 | `financial_document.contents_deleted` | Nothing: `delete-again` did it |
 | `.deletion_confirmed` without `.contents_deleted` | Two people decide again |
 | `financial_document.downloaded` | Nothing. But the history no longer shows who had the file. Keep the log |
 | Uploads, acceptances, rejections, rules | Upload and decide again. An uploaded file is not found through the log alone; people may still have the receipt |
+
+Then run `php artisan documents:check` once more. **What it still says the next run deletes must be right**: compare each with the log, and place a hold where in doubt.
 
 **At the end** confirm that the files belong to this database. Only then are those without a record leftovers, which are **deleted 30 days later**:
 
@@ -508,10 +516,10 @@ If only the database was damaged, still do not use the present files without com
 systemd-run --pipe --wait -p User=www-data -p WorkingDirectory=/srv/charity -p EnvironmentFile=/etc/charity/scanner.env php artisan documents:clean-up --accept-database
 ```
 
-Then start the timers, and open one document of each organization in the application. **A restore without an error does not mean that the database is ready**: that is what the steps of the other guide are for.
+Then start the timers, and open one document of each organization in the application. **Delete `documents-before-restore` together with the old database**, once step 6 is done and nothing is missing: what people delete from now on would live on there. **A restore without an error does not mean that the database is ready**: that is what the steps of the other guide are for.
 
 **Tried once, on 2026-12-27, with invented data:** a database, the files and a key were restored on another PostgreSQL server, with documents deleted before, during and after the backup, and one uploaded in between. All deleted ones stayed deleted,
-the others could be opened and were the same byte for byte. A wrong key, a missing list and missing hidden files were noticed. ClamAV was replaced by an imitation, `www-data` and systemd were not used, and the steps of the other guide were not repeated. **That does not
+the others could be opened and were the same byte for byte. A wrong key, a missing list and missing hidden files were noticed. ClamAV was replaced by an imitation, `www-data` and systemd were not used, and the steps of the other guide were not repeated. The commands for backing up and restoring files were run once more as written here after a review found mistakes in them. **That does not
 replace practising it on the real servers.**
 
 ## Tests

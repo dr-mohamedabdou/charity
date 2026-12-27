@@ -9,11 +9,13 @@ use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Identity\Models\User;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use RuntimeException;
+use Symfony\Component\Process\Process;
 use Tests\Feature\Finance\FinanceTestCase;
 use Tests\Feature\RunsConcurrently;
 
@@ -456,6 +458,220 @@ class DocumentKeepingTest extends FinanceTestCase
         }), QueryException::class, 'READ COMMITTED');
     }
 
+    public function test_a_hold_keeps_files_that_cannot_be_scanned_but_not_infected_ones(): void
+    {
+        $expense = $this->expense();
+        $unscannable = $this->uploading($expense)->json('id');
+        $this->scan($unscannable, 'unscannable');
+        $this->ageScans($unscannable, '8 days');
+        // Placed while the program is about to delete it.
+        $other = $this->connect();
+        pg_insert($other, 'financial_document_holds', $this->newHold($expense, 'placed', $this->admin)) ?: $this->fail(pg_last_error($other));
+        $process = $this->startScan();
+        $this->waitUntilBlocked(1, 'pgsql_scanner');
+        pg_query($other, 'commit');
+        $this->assertSame(0, $process->wait(), $process->getErrorOutput());
+        $this->assertTrue($this->hasFile($unscannable));
+
+        $this->scan($infected = $this->uploading($expense)->json('id'), 'infected');
+        $this->erase(1);
+        $this->assertSame([true, false], array_map($this->hasFile(...), [$unscannable, $infected]));
+        $this->hold($expense, false)->assertOk();
+        $this->erase(1);
+    }
+
+    /** Both services lock the draft first. Otherwise each could wait for what the other has. */
+    public function test_a_hold_and_a_removal_at_once_follow_each_other(): void
+    {
+        $expense = $this->expense();
+        [$one, $two] = [$this->clean($expense), $this->clean($expense)];
+        foreach (['service', 'sql'] as $i => $way) {
+            [$remover, $holder] = [$this->connect(), $this->connect()];
+            pg_query_params($remover, 'select 1 from financial_transactions where id = $1 for update', [$expense->id]);
+            $row = $this->newHold($expense, 'placed', $this->admin);
+            $process = $way === 'service' ? $this->startProcess('hold-documents', $expense->id, 'x')
+                : pg_send_query_params($holder, 'insert into financial_document_holds (tenant_id, financial_transaction_id, step, reason, actor_user_id) values ($1, $2, $3, $4, $5)', array_values($row));
+            $this->waitUntilBlocked(1);
+            $this->assertNotFalse(pg_insert($remover, 'document_keeping_steps', $this->newStep([$one, $two][$i], 'removed', $this->cashier)), pg_last_error($remover));
+            pg_query($remover, 'commit');
+            if ($way === 'service') {
+                $this->assertSame('done', $this->outcome($process));
+                $this->hold($expense, false)->assertOk();
+            } else {
+                $this->assertSame('', (string) pg_result_error(pg_get_result($holder)));
+                pg_query($holder, 'commit');
+            }
+        }
+        $this->assertTrue($this->describe($one)['is_on_hold']);
+    }
+
+    public function test_a_request_of_someone_who_lost_the_right_cannot_be_confirmed(): void
+    {
+        $lose = [
+            fn (User $user) => DB::table('users')->where('id', $user->id)->update(['is_active' => false]),
+            fn (User $user) => DB::table('user_roles')->where('user_id', $user->id)->delete(),
+            fn (User $user) => DB::table('financial_account_assignments')->where('user_id', $user->id)->update(['ended_at' => now(), 'ended_by_user_id' => $this->admin->id]),
+            null,
+        ];
+        foreach ($lose as $i => $change) {
+            $id = $this->clean($this->expense());
+            $user = $this->person("former{$i}", array_values(array_diff(self::DELETE, $change === null ? ['financial_documents.view_sensitive'] : [])));
+            $mark = fn (bool $isSensitive) => $this->send($this->first, 'POST', "/financial-documents/{$id}/sensitivity", ['is_sensitive' => $isSensitive])->assertOk();
+            $change === null && $mark(false);
+            $this->request($id, [], $user)->assertOk();
+            $change === null ? $mark(true) : $this->inA(fn () => $change($user));
+            $this->confirm($id)->assertJsonValidationErrors('request_id');
+            $this->assertSqlState(self::CHECK, fn () => $this->stepDirectly($id, 'deletion_confirmed', $this->second, ['request_id' => $this->openRequest($id)]));
+            // Two others can still do it.
+            $this->send($this->second, 'POST', "/financial-documents/{$id}/deletion/decline", ['request_id' => $this->openRequest($id), 'reason' => 'x'])->assertOk();
+            $this->request($id)->assertOk();
+            $this->confirm($id)->assertOk();
+        }
+    }
+
+    /** After a restore that lost it, someone brings it back again, however old the backup is. */
+    public function test_on_hold_a_removed_document_can_be_brought_back_after_30_days(): void
+    {
+        $expense = $this->expense();
+        [$id, $gone] = [$this->clean($expense), $this->clean($expense)];
+        foreach ([$id, $gone] as $document) {
+            $this->remove($document)->assertOk();
+            $this->ageSteps($document, '31 days');
+        }
+        $this->artisan('documents:check')->expectsOutputToContain("the next run of documents:scan deletes (removal): {$this->tenantA->id}/{$id}")->assertSuccessful();
+        $this->bringBack($id)->assertJsonValidationErrors('document');
+        $this->hold($expense, true)->assertOk();
+        $this->bringBack($id)->assertOk()->assertJson(['state' => 'clean']);
+        Storage::disk(DocumentStore::DISK)->delete("{$this->tenantA->id}/{$gone}");
+        $this->bringBack($gone)->assertJsonValidationErrors('document');
+        $this->hold($expense, false)->assertOk();
+        $this->erase(0);
+        $this->assertTrue($this->hasFile($id));
+    }
+
+    public function test_the_list_names_only_files_that_go_and_survives_half_a_line(): void
+    {
+        $list = app(DeletionList::class);
+        [$tenant, $one, $two, $three] = [$this->tenantA->id, ...array_map(fn () => (string) Str::uuid(), range(1, 3))];
+        $list->add($tenant, $one);
+        // As left by a full disk. Its file was not deleted yet.
+        file_put_contents($this->list, '2026-01-01T00:00:00Z '.substr($tenant, 0, 20), FILE_APPEND);
+        $this->assertSame([[$tenant, $one]], $list->entries());
+        $list->add($tenant, $two);
+        $this->assertSame([[$tenant, $one], [$tenant, $two]], $list->entries());
+        // As left by an editor.
+        file_put_contents($this->list, rtrim(file_get_contents($this->list)));
+        $list->add($tenant, $three);
+        $this->assertSame([[$tenant, $one], [$tenant, $two], [$tenant, $three]], $list->entries());
+        $this->assertSame(3, substr_count(file_get_contents($this->list), "\n"));
+
+        // Two programs do not write at once.
+        $process = new Process([PHP_BINARY, '-r', '$f = fopen($argv[1], "a"); flock($f, LOCK_EX); echo "x"; usleep(700000); fwrite($f, $argv[2]);', $this->list, '2026-01-01T00:00:00Z '.$tenant.' '.($four = (string) Str::uuid())."\n"]);
+        $process->start();
+        $process->waitUntil(fn () => true);
+        $list->add($tenant, $five = (string) Str::uuid());
+        $this->assertSame([$four, $five], array_slice(array_column($list->entries(), 1), -2));
+        $process->wait();
+    }
+
+    public function test_administrators_still_see_that_a_removed_file_was_infected(): void
+    {
+        $expense = $this->expense();
+        [$removed, $deleted] = [$this->clean($expense), $this->clean($expense)];
+        $this->scan($removed, 'infected');
+        $this->scan($deleted, 'infected');
+        $this->remove($removed)->assertOk();
+        $this->request($deleted)->assertOk();
+        $this->confirm($deleted)->assertOk();
+        // Deletion counts above the finding, or the file would seem to be there.
+        $this->assertSame(['removed', 'deleted'], [$this->describe($removed)['state'], $this->describe($deleted)['state']]);
+        $overview = $this->send($this->admin, 'GET', '/financial-documents/scanning')->assertOk()->assertJson(['infected' => 2])->json('blocked');
+        $this->assertEqualsCanonicalizing([[$removed, 'removed', true, true], [$deleted, 'deleted', true, true]], array_map(fn ($row) => [$row['id'], $row['state'], $row['was_clean'], $row['is_infected']], $overview));
+    }
+
+    public function test_a_document_that_goes_while_it_is_read_is_explained(): void
+    {
+        $id = $this->clean($this->expense());
+        $this->app->instance(DocumentStore::class, new class(fn () => $this->stepDirectly($id, 'removed', $this->cashier)) extends DocumentStore
+        {
+            public function __construct(private readonly \Closure $meanwhile) {}
+
+            public function read(string $tenantId, string $documentId, string $keyName, string $sha256): string
+            {
+                return tap(parent::read($tenantId, $documentId, $keyName, $sha256), $this->meanwhile);
+            }
+        });
+        $this->send($this->first, 'GET', "/financial-documents/{$id}/download")->assertConflict()->assertJson(['message' => 'The document was removed.']);
+    }
+
+    public function test_whoever_may_only_upload_learns_nothing_about_decisions(): void
+    {
+        $expense = $this->expense();
+        $id = $this->clean($expense);
+        $this->accept($id)->assertOk();
+        $this->remove($id)->assertOk();
+        $uploader = $this->person('uploader', ['financial_transactions.view', 'financial_documents.upload']);
+        $answer = $this->send($uploader, 'POST', "/financial-documents/{$id}/restore")->assertOk()->json();
+        $this->assertEqualsCanonicalizing(['id', 'state', 'mime_type', 'size_bytes', 'created_at', 'can_download', 'can_accept'], array_keys($answer));
+    }
+
+    public function test_the_year_of_a_cancelled_draft_ends_on_the_day_in_utc(): void
+    {
+        $expense = $this->expense();
+        $this->clean($expense);
+        $this->send($this->admin, 'POST', "/financial-transactions/{$expense->id}/cancel", ['reason' => 'x'])->assertOk();
+        $this->withoutTriggers(fn ($owner) => $owner->table('financial_transactions')->where('id', $expense->id)->update(['cancelled_at' => '2026-03-01 23:30:00+00']));
+        $this->assertSame('2027-03-01', $this->inA(function () {
+            DB::statement("set local time zone 'Africa/Cairo'");
+
+            return DB::table('document_keeping')->value('kept_until');
+        }));
+    }
+
+    public function test_two_periods_at_once_are_numbered_one_after_the_other(): void
+    {
+        [$one, $two] = [$this->connect(), $this->connect()];
+        $sql = 'insert into financial_document_periods (tenant_id, years, created_by_user_id) values ($1, $2, $3)';
+        pg_query_params($one, $sql, [$this->tenantA->id, 5, $this->admin->id]) ?: $this->fail(pg_last_error($one));
+        pg_send_query_params($two, $sql, [$this->tenantA->id, 6, $this->admin->id]);
+        $this->waitUntilBlocked(1);
+        pg_query($one, 'commit');
+        $this->assertSame('', (string) pg_result_error(pg_get_result($two)));
+        pg_query($two, 'commit');
+        $this->assertSame([5, 6], $this->inA(fn () => DB::table('financial_document_periods')->orderBy('number')->pluck('years')->all()));
+    }
+
+    public function test_a_file_deleted_during_the_comparison_is_not_reported(): void
+    {
+        $id = $this->clean($this->expense());
+        $this->request($id)->assertOk();
+        $delete = function () use ($id) {
+            $this->stepDirectly($id, 'deletion_confirmed', $this->second, ['request_id' => $this->openRequest($id)]);
+
+            return false;
+        };
+        $this->app->instance(DocumentStore::class, new class($delete) extends DocumentStore
+        {
+            public function __construct(private readonly \Closure $delete) {}
+
+            public function exists(string $tenantId, string $documentId): bool
+            {
+                return ($this->delete)();
+            }
+        });
+        $this->artisan('documents:check')->expectsOutputToContain('Checked: 1. Problems: 0.')->assertSuccessful();
+    }
+
+    /** The clean-up as another program. */
+    private function startScan(): Process
+    {
+        $process = new Process([PHP_BINARY, 'artisan', 'documents:scan'], base_path(), ['APP_ENV' => 'testing', 'DB_CONNECTION' => 'pgsql', 'DB_DATABASE' => DB::getDatabaseName(), 'DB_URL' => '',
+            'DOCUMENTS_ROOT' => Storage::disk(DocumentStore::DISK)->path(''), 'DOCUMENTS_KEY' => config('documents.key'), 'DOCUMENTS_DELETION_LIST' => $this->list], timeout: 20);
+        $process->start();
+
+        return $process;
+    }
+
     public function test_the_file_stays_if_someone_brings_it_back_or_holds_it_at_the_last_moment(): void
     {
         $expense = $this->expense();
@@ -464,15 +680,14 @@ class DocumentKeepingTest extends FinanceTestCase
         $this->confirm($id)->assertOk();
         $other = $this->connect();
         pg_insert($other, 'financial_document_holds', $this->newHold($expense, 'placed', $this->admin)) ?: $this->fail(pg_last_error($other));
-        // The clean-up is another program.
-        $process = proc_open([PHP_BINARY, 'artisan', 'documents:scan'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path(), [...getenv(), 'APP_ENV' => 'testing', 'DB_CONNECTION' => 'pgsql',
-            'DB_DATABASE' => DB::getDatabaseName(), 'DB_URL' => '', 'DOCUMENTS_ROOT' => Storage::disk(DocumentStore::DISK)->path(''), 'DOCUMENTS_KEY' => config('documents.key'), 'DOCUMENTS_DELETION_LIST' => $this->list]);
+        $process = $this->startScan();
         $this->waitUntilBlocked(1, 'pgsql_scanner');
         pg_query($other, 'commit');
-        $output = stream_get_contents($pipes[1]).stream_get_contents($pipes[2]);
-        $this->assertSame(0, proc_close($process), $output);
+        $this->assertSame(0, $process->wait(), $process->getErrorOutput());
         $this->assertTrue($this->hasFile($id));
         $this->assertSame([], $this->rows('document_erasures'));
+        // A list that named it would delete it after the next restore.
+        $this->assertSame([], app(DeletionList::class)->entries());
         $this->hold($expense, false)->assertOk();
         $this->erase(1);
     }
@@ -487,7 +702,7 @@ class DocumentKeepingTest extends FinanceTestCase
         }
         // Inside the folder, a restore would overwrite it.
         config(['documents.deletion_list' => Storage::disk(DocumentStore::DISK)->path('list.txt')]);
-        $this->erase(0);
+        $this->erase(0, isComplete: false);
         $this->assertSame([true, true], array_map($this->hasFile(...), $ids));
         $this->assertSame([], $this->rows('document_erasures'));
         $this->assertContains('financial_document.contents_not_deleted', $this->loggedEvents());
@@ -503,9 +718,11 @@ class DocumentKeepingTest extends FinanceTestCase
                 return $documentId === $this->stuck ? throw new RuntimeException('It cannot be deleted.') : parent::delete($tenantId, $documentId);
             }
         });
-        $this->erase(null);
+        $this->erase(1, isComplete: false);
         $this->assertSame([true, false], array_map($this->hasFile(...), $ids));
-        $this->assertSame([$ids[1]], array_column($this->rows('document_erasures'), 'document_id'));
+        // It is final all the same, and the next run makes up for it.
+        $this->assertSame('deleted', $this->describe($ids[0])['state']);
+        $this->artisan('documents:check')->expectsOutputToContain("not deleted: {$this->tenantA->id}/{$ids[0]}")->assertFailed();
         $this->app->instance(DocumentStore::class, $store);
         $this->erase(1);
         // Each once.
@@ -550,12 +767,18 @@ class DocumentKeepingTest extends FinanceTestCase
         app(DocumentStore::class)->setAside($this->tenantA->id, $later);
         $this->assertSame('clean', $this->describe($deleted)['state']);
 
-        $this->artisan('documents:delete-again')->expectsOutputToContain('On the list: 2. Files deleted now: 2. Records that did not know it: 1.')->assertSuccessful();
+        // Shown first, because the list could be a wrong one.
+        $this->artisan('documents:delete-again')->expectsOutputToContain("would be deleted: {$this->tenantA->id}/{$deleted}")->expectsOutputToContain('--confirm=2')->assertFailed();
+        $this->artisan('documents:delete-again', ['--confirm' => 1])->assertFailed();
+        $this->assertTrue($this->hasFile($deleted));
+        $before = count(array_keys($this->loggedEvents(), 'financial_document.contents_deleted'));
+        $this->artisan('documents:delete-again', ['--confirm' => 2])->expectsOutputToContain('On the list: 2. Deleted again: 2.')->assertSuccessful();
+        $this->assertSame($before + 2, count(array_keys($this->loggedEvents(), 'financial_document.contents_deleted')));
         $this->assertSame([false, true], array_map($this->hasFile(...), [$deleted, $kept]));
         $this->assertSame([], $disk->allFiles('.set-aside'));
         $this->assertSame(['deleted', 'deleted'], [$this->describe($deleted)['state'], $this->record($deleted)->original_name]);
-        $this->artisan('documents:delete-again')->expectsOutputToContain('Files deleted now: 0. Records that did not know it: 0.')->assertSuccessful();
-        $this->artisan('documents:check', ['--contents' => true])->expectsOutputToContain('Checked: 1. Missing or damaged: 0. Files without a record: 0.')->assertSuccessful();
+        $this->artisan('documents:delete-again')->expectsOutputToContain('Deleted again: 0.')->assertSuccessful();
+        $this->artisan('documents:check', ['--contents' => true])->expectsOutputToContain('Checked: 1. Problems: 0. Files without a record: 0.')->assertSuccessful();
 
         // A line that nobody can read could be a file that must go.
         file_put_contents($this->list, "damaged\n", FILE_APPEND);
@@ -571,15 +794,15 @@ class DocumentKeepingTest extends FinanceTestCase
         $this->scan($infected, 'infected');
         $lateInfected = $this->clean($expense);
         $this->scan($lateInfected, 'infected');
-        $this->artisan('documents:check', ['--contents' => true])->expectsOutputToContain('Checked: 4. Missing or damaged: 0. Files without a record: 0.')->assertSuccessful();
+        $this->artisan('documents:check', ['--contents' => true])->expectsOutputToContain('Checked: 4. Problems: 0. Files without a record: 0.')->assertSuccessful();
 
         $disk = Storage::disk(DocumentStore::DISK);
         $disk->delete(["{$this->tenantA->id}/{$missing}", "{$this->tenantA->id}/{$infected}"]);
         $disk->put("{$this->tenantA->id}/{$damaged}", 'x');
         app(DocumentStore::class)->write($this->tenantA->id, $stranger = (string) Str::uuid(), 'x');
         $this->artisan('documents:check')->expectsOutputToContain("missing: {$this->tenantA->id}/{$missing}")->expectsOutputToContain("without a record: {$this->tenantA->id}/{$stranger}")
-            ->expectsOutputToContain('Checked: 4. Missing or damaged: 1. Files without a record: 1.')->assertFailed();
-        $this->artisan('documents:check', ['--contents' => true])->expectsOutputToContain("damaged: {$this->tenantA->id}/{$damaged}")->expectsOutputToContain('Missing or damaged: 2.')->assertFailed();
+            ->expectsOutputToContain('Checked: 4. Problems: 1. Files without a record: 1.')->assertFailed();
+        $this->artisan('documents:check', ['--contents' => true])->expectsOutputToContain("damaged: {$this->tenantA->id}/{$damaged}")->expectsOutputToContain('Problems: 2.')->assertFailed();
         $this->assertContains('document_file.missing', $this->loggedEvents());
 
         // Another folder, or one restored without its hidden files. That says nothing about single files.
@@ -632,7 +855,7 @@ class DocumentKeepingTest extends FinanceTestCase
                 DB::setDefaultConnection($default);
             }
         };
-        $refusal = function () use ($as, $migration) {
+        $refusal = function () use ($as, &$migration) {
             try {
                 $as(fn () => $migration->down());
             } catch (QueryException $e) {
@@ -645,6 +868,9 @@ class DocumentKeepingTest extends FinanceTestCase
         $expense = $this->expense();
         $id = $this->clean($expense);
         $this->assertStringContainsString('_none_check', $refusal());
+        $migration = require database_path('migrations/2027_01_11_000001_strengthen_the_keeping_of_documents.php');
+        $this->assertStringContainsString('_none_check', $refusal());
+        $migration = require database_path('migrations/2027_01_10_000001_keep_and_delete_documents.php');
         $this->send($this->admin, 'POST', '/financial-document-periods', ['years' => 5]);
         $this->assertStringContainsString('financial_document_periods_none_check', $refusal());
         $this->hold($expense, true);
@@ -656,11 +882,17 @@ class DocumentKeepingTest extends FinanceTestCase
         $this->owner()->statement('TRUNCATE tenants CASCADE');
         $as(function () use ($migration) {
             $before = $this->protections();
+            $later = require database_path('migrations/2027_01_11_000001_strengthen_the_keeping_of_documents.php');
+            $later->down();
+            $between = $this->protections();
+            $this->assertStringNotContainsString('may no longer do so', $between);
             $migration->down();
             $after = $this->protections();
             $this->assertStringNotContainsString('document_erasures', $after);
             $this->assertStringContainsString("'infected', 'unscannable'))", $after);
             $migration->up();
+            $this->assertSame($between, $this->protections());
+            $later->up();
             $this->assertSame($before, $this->protections());
         });
     }
@@ -676,11 +908,11 @@ class DocumentKeepingTest extends FinanceTestCase
     }
 
     /** The program that runs every minute. There is no scanner here, which must not matter. */
-    private function erase(?int $expected): void
+    private function erase(int $expected, bool $isComplete = true): void
     {
         $files = count(Storage::disk(DocumentStore::DISK)->allFiles($this->tenantA->id));
-        $this->artisan('documents:scan')->assertSuccessful()->run();
-        $expected === null || $this->assertSame($expected, $files - count(Storage::disk(DocumentStore::DISK)->allFiles($this->tenantA->id)));
+        $this->assertSame($isComplete ? 0 : 1, Artisan::call('documents:scan'), Artisan::output());
+        $this->assertSame($expected, $files - count(Storage::disk(DocumentStore::DISK)->allFiles($this->tenantA->id)));
     }
 
     private function person(string $name, array $permissions): User
@@ -844,6 +1076,14 @@ class DocumentKeepingTest extends FinanceTestCase
     private function eraseDirectly(string $id, string $kind): void
     {
         $this->asScanner(fn ($db) => $db->affectingStatement('insert into document_erasures (tenant_id, document_id, kind) values (?, ?, ?)', [$this->tenantA->id, $id, $kind]));
+    }
+
+    private function ageScans(string $id, string $interval): void
+    {
+        $this->owner()->transaction(function ($owner) use ($id, $interval) {
+            $owner->select("select set_config('app.current_tenant_id', ?, true)", [$this->tenantA->id]);
+            $owner->update('update document_scans set scanned_at = scanned_at - ?::interval, signatures_at = signatures_at - ?::interval where document_id = ?', [$interval, $interval, $id]);
+        });
     }
 
     private function ageSteps(string $id, string $interval): void

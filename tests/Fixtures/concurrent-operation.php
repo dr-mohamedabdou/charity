@@ -78,6 +78,7 @@ try {
             'accept-document' => $service(DocumentDecisions::class)->accept($actor, Document::findOrFail($firstId), ['version' => $secondId]),
             'reject-document' => $service(DocumentDecisions::class)->reject($actor, Document::findOrFail($firstId), ['reason' => $secondId]),
             'request-deletion' => $service(DocumentKeeping::class)->requestDeletion($actor, Document::findOrFail($firstId), ['ground' => 'must_not_be_here', 'reason' => $secondId]),
+            'hold-documents' => $service(DocumentKeeping::class)->hold($actor, FinancialTransaction::findOrFail($firstId), ['is_on_hold' => true, 'reason' => $secondId]),
             'evidence-rule' => $service(EvidenceRequirements::class)->addRule($actor, json_decode($firstId, true)),
             'release' => $service(AllocationService::class)->release($actor, Allocation::findOrFail($secondId), ['reason' => 'x']),
             'close' => $service(AllocationService::class)->close($actor, $request(), ['reason' => 'x']),

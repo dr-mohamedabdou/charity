@@ -76,7 +76,7 @@ class DocumentStore
     /** Also one that was set aside. Whether there was a file. */
     public function delete(string $tenantId, string $documentId): bool
     {
-        $paths = array_filter([$this->path($tenantId, $documentId), $this->pathAside($tenantId, $documentId)], is_file(...));
+        $paths = $this->paths($tenantId, $documentId);
 
         foreach ($paths as $path) {
             if (! @unlink($path)) {
@@ -85,6 +85,12 @@ class DocumentStore
         }
 
         return $paths !== [];
+    }
+
+    /** Not even set aside. */
+    public function isGone(string $tenantId, string $documentId): bool
+    {
+        return $this->paths($tenantId, $documentId) === [];
     }
 
     /** Refuses settings with which every file would fail. */
@@ -225,6 +231,11 @@ class DocumentStore
         }
 
         return Storage::disk(self::DISK)->path(strtolower("{$tenantId}/{$documentId}"));
+    }
+
+    private function paths(string $tenantId, string $documentId): array
+    {
+        return array_filter([$this->path($tenantId, $documentId), $this->pathAside($tenantId, $documentId)], is_file(...));
     }
 
     private function pathAside(string $tenantId, string $documentId): string

@@ -113,3 +113,7 @@ were built last.
 - A file whose deletion is confirmed is deleted by the program that scans, because the web server must not decide what is gone; and until then a hold still saves it.
 - The name of a deleted file is replaced in its record. The design only said that the record stays; but the name often is the personal detail that had to go.
 - The list of deleted documents is a file outside the database, because anything inside it goes back in time with a backup.
+- After the review of 6D.5: infected files are deleted at once even on hold, as approved in D5; files that cannot be scanned are kept while on hold.
+- On hold, a removed document can be brought back after the 30 days as well. Otherwise a restore could make someone's decision to keep a file impossible to repeat.
+- The database records that a file is deleted before the file is, and the list names it in between. The other way round, a file that could not be deleted was on the list although someone could still bring it back,
+  and the next restore would have deleted it.

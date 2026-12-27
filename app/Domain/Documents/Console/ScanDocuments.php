@@ -30,7 +30,7 @@ class ScanDocuments extends Command
             $seconds = (int) ($this->option('seconds') ?? ($this->option('recent') ? 10800 : 50));
             $documents->removeUseless();
             // Before scanning, because it must not wait for ClamAV.
-            $eraser->erase();
+            $notErased = $eraser->erase();
             $scanned = $this->option('recent') ? $documents->scanRecent($seconds) : $documents->scanWaiting($seconds, (bool) $this->option('again'));
         } catch (ScannerUnavailable $e) {
             $documents->reportUnavailable($e);
@@ -44,6 +44,12 @@ class ScanDocuments extends Command
         }
 
         $this->info($scanned === null ? 'Another process is scanning already.' : "Scanned: {$scanned}.");
+
+        if ($notErased > 0) {
+            $this->error("Files that should be deleted and are not: {$notErased}. The security log says why.");
+
+            return self::FAILURE;
+        }
 
         return self::SUCCESS;
     }

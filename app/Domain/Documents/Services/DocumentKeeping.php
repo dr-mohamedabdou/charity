@@ -2,6 +2,7 @@
 
 namespace App\Domain\Documents\Services;
 
+use App\Domain\Documents\DocumentStore;
 use App\Domain\Documents\Models\Document;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialTransaction;
@@ -31,6 +32,7 @@ class DocumentKeeping
 
     public function __construct(
         private readonly DocumentAccess $documents,
+        private readonly DocumentStore $store,
         private readonly DocumentService $uploads,
         private readonly AccessControl $access,
         private readonly TenantContext $context,
@@ -59,7 +61,8 @@ class DocumentKeeping
         $this->step($actor, $document, 'restored', function (FinancialTransaction $transaction, object $present) use ($document) {
             $this->ensure($transaction->status !== TransactionStatus::Cancelled, 'status', 'The transaction was cancelled.');
             $removedAt = DB::table('document_keeping_steps')->where('document_id', $document->id)->where('step', 'removed')->max('created_at');
-            $this->ensure($present->state === 'removed' && now()->subDays(30)->lt($removedAt), 'document', 'Only a removed document can be brought back, and only within 30 days.');
+            $this->ensure($present->state === 'removed' && ($present->is_on_hold || now()->subDays(30)->lt($removedAt)), 'document', 'Only a removed document can be brought back, and only within 30 days or while it is on hold.');
+            $this->ensure($this->store->exists($document->tenant_id, $document->id), 'document', 'The file is gone already.');
             $this->uploads->ensureRoomFor($transaction);
         });
     }
@@ -80,11 +83,13 @@ class DocumentKeeping
     {
         $this->authorizeDeletion($actor, $document);
         $request = Validator::make($attributes, ['request_id' => ['required', 'uuid']])->validate();
-        $this->step($actor, $document, 'deletion_confirmed', function (FinancialTransaction $transaction, object $present) use ($actor, $request) {
+        $this->step($actor, $document, 'deletion_confirmed', function (FinancialTransaction $transaction, object $present) use ($actor, $document, $request) {
             $this->ensureOpen($present, $request['request_id']);
             $this->ensure($present->requested_by_user_id !== $actor->id, 'request_id', 'Someone else must confirm the deletion.');
             $this->ensureNotOnHold($present);
             $this->ensureNoLongerNeeded($present->ground, $present);
+            // Someone who left, or lost the account since.
+            $this->ensure($this->documents->mayDelete(User::findOrFail($present->requested_by_user_id), $document), 'request_id', 'Whoever asked for the deletion may no longer do so. Decline the request, and ask again.');
         }, $request);
     }
 
@@ -117,6 +122,8 @@ class DocumentKeeping
         $isPlaced = filter_var($data['is_on_hold'], FILTER_VALIDATE_BOOLEAN);
 
         DB::transaction(function () use ($actor, $transaction, $data, $isPlaced) {
+            // In the same order as the steps, or both could wait for each other.
+            FinancialTransaction::whereKey($transaction->id)->lockForUpdate()->first();
             $this->lock($transaction);
             $this->ensure($this->isOnHold($transaction) !== $isPlaced, 'is_on_hold', $isPlaced ? 'It is on hold already.' : 'It is not on hold.');
             DB::table('financial_document_holds')->insert([

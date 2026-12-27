@@ -21,6 +21,15 @@ class DocumentScanner
 {
     use WorksAsScanner;
 
+    /** Never clean, and either infected, or not scannable for a week and not on hold. */
+    private const USELESS = <<<'SQL'
+        select l.financial_transaction_id, s.document_id, min(s.result) as result from document_scans s
+        join financial_transaction_documents l on l.tenant_id = s.tenant_id and l.document_id = s.document_id
+        where not exists (select 1 from document_scans c where c.tenant_id = s.tenant_id and c.document_id = s.document_id and c.result = 'clean')
+            and (s.result = 'infected' or (s.result = 'unscannable' and s.scanned_at < now() - interval '7 days'
+                and not exists (select 1 from financial_document_hold_states h where h.tenant_id = l.tenant_id and h.financial_transaction_id = l.financial_transaction_id)))
+        SQL;
+
     public const ATTEMPTS = 5;
 
     /** Between attempts that failed: together about a day. */
@@ -170,23 +179,26 @@ class DocumentScanner
 
     /**
      * Deletes the bytes of files that were never clean: infected ones at once, others that cannot be scanned after a
-     * week. The records stay. One that was clean before is kept, though nobody can open it: it may be evidence, and the finding wrong.
+     * week, unless the transaction is on hold. The records stay. One that was clean before is kept, though nobody can open it: it may be evidence, and the finding wrong.
      */
     public function removeUseless(?string $only = null): void
     {
         foreach ($only === null ? $this->tenants() : [$only] as $tenant) {
-            $useless = $this->within($tenant, fn (Connection $database) => $database->select(<<<'SQL'
-                select s.document_id, min(s.result) as result from document_scans s
-                where not exists (select 1 from document_scans c where c.tenant_id = s.tenant_id and c.document_id = s.document_id and c.result = 'clean')
-                    and (s.result = 'infected' or (s.result = 'unscannable' and s.scanned_at < now() - interval '7 days'))
-                group by s.document_id
-                SQL));
+            $useless = $this->within($tenant, fn (Connection $database) => $database->select(self::USELESS.' group by l.financial_transaction_id, s.document_id'));
 
             foreach ($useless as $document) {
                 $entity = ['tenant_id' => $tenant, 'entity_type' => 'financial_document', 'entity_id' => $document->document_id];
 
                 try {
-                    if ($this->store->delete($tenant, $document->document_id)) {
+                    $isDeleted = $this->within($tenant, function (Connection $database) use ($tenant, $document) {
+                        // Until the file is gone, nobody puts it on hold.
+                        $database->select('select pg_advisory_xact_lock(hashtextextended(?, 0))', ["document_keeping:{$document->financial_transaction_id}"]);
+                        $isStillUseless = $database->select(self::USELESS.' and s.document_id = ? group by l.financial_transaction_id, s.document_id', [$document->document_id]) !== [];
+
+                        return $isStillUseless && $this->store->delete($tenant, $document->document_id);
+                    });
+
+                    if ($isDeleted) {
                         Log::channel('security')->info('financial_document.contents_deleted', [...$entity, 'reason' => $document->result]);
                     }
                 } catch (RuntimeException) {

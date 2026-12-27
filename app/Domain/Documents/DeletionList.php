@@ -12,25 +12,42 @@ use RuntimeException;
  */
 class DeletionList
 {
-    /** Before the file itself is deleted, so that none is missing here. */
+    /** After it was decided for good, and before the file itself is deleted, so that the list names every deleted file and no other. */
     public function add(string $tenantId, string $documentId): void
     {
-        if ($this->exists() && in_array([$tenantId, $documentId], $this->entries(), true)) {
-            return;
-        }
+        $file = $this->open();
 
-        $path = $this->path();
-        @mkdir(dirname($path), 0700, true);
-        $line = now()->toIso8601ZuluString()." {$tenantId} {$documentId}\n";
-        $file = @fopen($path, 'ab');
-        $isSaved = $file !== false && @chmod($path, 0600) && flock($file, LOCK_EX) && @fwrite($file, $line) === strlen($line) && @fsync($file);
+        try {
+            $contents = (string) stream_get_contents($file);
 
-        if ($file !== false) {
+            if (in_array([$tenantId, $documentId], $this->parse($contents), true)) {
+                return;
+            }
+
+            // Half a line, from when the server stopped or the disk was full. Its file was not deleted yet.
+            $rest = $this->rest($contents);
+            $size = strlen($contents) - strlen($rest);
+            // Whoever edited the list may have left out the last end of a line.
+            $line = ($size > 0 && $contents[$size - 1] !== "\n" ? "\n" : '').now()->toIso8601ZuluString()." {$tenantId} {$documentId}\n";
+
+            if (($rest !== '' && ! ftruncate($file, $size)) || @fwrite($file, $line) !== strlen($line) || ! @fsync($file)) {
+                @ftruncate($file, $size);
+                $this->fail();
+            }
+        } finally {
             fclose($file);
         }
+    }
 
-        if (! $isSaved) {
-            throw new RuntimeException('The list of deleted documents cannot be written. See DOCUMENTS_DELETION_LIST.');
+    /** Before anything is decided for good. */
+    public function ensureUsable(): void
+    {
+        $file = $this->open();
+
+        try {
+            $this->parse((string) stream_get_contents($file));
+        } finally {
+            fclose($file);
         }
     }
 
@@ -42,19 +59,59 @@ class DeletionList
     /** @return list<array{string, string}> Tenant and document. */
     public function entries(): array
     {
-        $lines = @file($this->path(), FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        $contents = @file_get_contents($this->path());
 
-        if ($lines === false) {
+        if ($contents === false) {
             throw new RuntimeException('The list of deleted documents cannot be read. See DOCUMENTS_DELETION_LIST.');
         }
 
-        return array_map(function (string $line) {
-            [, $tenant, $document] = [...explode(' ', $line), '', ''];
+        return $this->parse($contents);
+    }
 
+    /** @return list<array{string, string}> */
+    private function parse(string $contents): array
+    {
+        $complete = substr($contents, 0, strlen($contents) - strlen($this->rest($contents)));
+
+        return array_map(fn (string $line) => $this->entry($line)
             // Guessing would leave out a file that must go.
-            return Str::isUuid($tenant) && Str::isUuid($document) ? [$tenant, $document]
-                : throw new RuntimeException('The list of deleted documents is damaged. Correct the line first: '.Str::limit($line, 120));
-        }, $lines);
+            ?? throw new RuntimeException('The list of deleted documents is damaged. Correct the line first: '.Str::limit($line, 120)), array_values(array_filter(explode("\n", $complete), fn (string $line) => trim($line) !== '')));
+    }
+
+    /** What stands after the last complete line. */
+    private function rest(string $contents): string
+    {
+        $rest = Str::afterLast("\n{$contents}", "\n");
+
+        // Complete all the same, after someone edited the list.
+        return $this->entry($rest) === null ? $rest : '';
+    }
+
+    /** @return array{string, string}|null */
+    private function entry(string $line): ?array
+    {
+        [, $tenant, $document] = [...explode(' ', trim($line)), '', '', ''];
+
+        return Str::isUuid($tenant) && Str::isUuid($document) ? [$tenant, $document] : null;
+    }
+
+    /** @return resource Locked until it is closed. Everything is written at its end. */
+    private function open()
+    {
+        $path = $this->path();
+        @mkdir(dirname($path), 0700, true);
+        $file = @fopen($path, 'a+b');
+
+        if ($file === false || ! @chmod($path, 0600) || ! flock($file, LOCK_EX)) {
+            $this->fail();
+        }
+
+        return $file;
+    }
+
+    private function fail(): never
+    {
+        throw new RuntimeException('The list of deleted documents cannot be written. See DOCUMENTS_DELETION_LIST.');
     }
 
     private function path(): string

@@ -38,6 +38,18 @@ class CheckDocuments extends Command
                 $known["{$tenant}/{$document->id}"] = true;
             }
 
+            foreach ($this->within($tenant, fn (Connection $database) => $database->select('select document_id from document_erasures')) as $document) {
+                if (! $store->isGone($tenant, $document->document_id)) {
+                    $bad[] = 'not deleted';
+                    $this->line("not deleted: {$tenant}/{$document->document_id}");
+                }
+            }
+
+            // After a restore, the database may not know that someone wanted to keep one of them.
+            $due = $this->within($tenant, fn (Connection $database) => $database->select('select document_id, kind from document_erasures_due d
+                where not exists (select 1 from document_erasures e where e.tenant_id = d.tenant_id and e.document_id = d.document_id)'));
+            array_map(fn (object $document) => $this->line("the next run of documents:scan deletes ({$document->kind}): {$tenant}/{$document->document_id}"), $due);
+
             foreach ($this->within($tenant, fn (Connection $database) => $database->select(self::EXPECTED)) as $document) {
                 $checked++;
 
@@ -60,7 +72,7 @@ class CheckDocuments extends Command
 
         $strangers = array_filter($store->filesOlderThan(PHP_INT_MAX), fn (array $file) => ! isset($known[strtolower(implode('/', $file))]));
         array_map(fn (array $file) => $this->line('without a record: '.implode('/', $file)), $strangers);
-        $this->info("Checked: {$checked}. Missing or damaged: ".count($bad).'. Files without a record: '.count($strangers).'.');
+        $this->info("Checked: {$checked}. Problems: ".count($bad).'. Files without a record: '.count($strangers).'.');
 
         return $bad === [] ? self::SUCCESS : self::FAILURE;
     }
