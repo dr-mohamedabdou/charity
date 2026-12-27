@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Finance;
 
+use App\Domain\Documents\Services\EvidenceRequirements;
 use App\Domain\Finance\Services\ClosingService;
 use App\Http\Controllers\Controller;
 use Illuminate\Database\Eloquent\Collection;
@@ -17,9 +18,12 @@ class FinancialClosingController extends Controller
         return $this->service->history($request->user());
     }
 
-    public function close(Request $request): JsonResponse
+    /** Missing evidence does not prevent it: one lost receipt could keep the books open for months. */
+    public function close(Request $request, EvidenceRequirements $evidence): JsonResponse
     {
-        return response()->json($this->service->close($request->user(), $request->all()), 201);
+        $closing = $this->service->close($request->user(), $request->all());
+
+        return response()->json([...$closing->toArray(), 'missing_evidence' => $evidence->missingIn($closing)], 201);
     }
 
     public function reopen(Request $request): JsonResponse

@@ -2,6 +2,8 @@
 
 namespace Tests\Feature\Documents;
 
+use Illuminate\Support\Facades\DB;
+
 /** Small files without any real content. */
 trait InventedFiles
 {
@@ -29,6 +31,13 @@ trait InventedFiles
     protected function jpegPart(int $marker, string $data): string
     {
         return "\xFF".chr($marker).pack('n', strlen($data) + 2).$data;
+    }
+
+    /** Takes away what later migrations built on these tables, so that an earlier one can be tried by itself. */
+    protected function dropWhatCameLater(): void
+    {
+        DB::unprepared('DROP TRIGGER financial_transactions_evidence ON financial_transactions; DROP VIEW financial_transaction_requirements, document_evidence;
+            DROP TABLE financial_evidence_checks, financial_document_rules, financial_document_decisions');
     }
 
     protected function eicar(): string

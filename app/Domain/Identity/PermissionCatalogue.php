@@ -78,9 +78,9 @@ final class PermissionCatalogue
         'financial_documents.upload' => 'Add documents to one\'s transactions',
         'financial_documents.view_sensitive' => 'View sensitive documents and the names of files',
         'financial_documents.manage_rules' => 'Manage which transactions need documents, how long they are kept, and see whether scanning works',
+        'financial_documents.accept' => 'Accept, reject or withdraw documents that others uploaded, as evidence for what others recorded',
 
-        // Being built in Milestone 6D; nothing checks these yet.
-        'financial_documents.accept' => 'Accept or reject documents that others uploaded as evidence',
+        // Being built in Milestone 6D; nothing checks this yet.
         'financial_documents.delete' => 'Request or confirm the permanent deletion of a file',
 
         // Reserved for later milestones; nothing checks this yet.

@@ -105,6 +105,7 @@ class TransactionService extends FinanceService
 
             $this->ensureBooksAreOpen($drafts);
             $accounts->each(fn (FinancialAccount $account) => $this->ensureCanTake($account, $transaction, $reversal));
+            $this->ensureHasEvidence($transaction);
 
             if ($reversal !== null) {
                 DB::statement('set constraints financial_transactions_posting deferred');
@@ -243,6 +244,8 @@ class TransactionService extends FinanceService
     {
         // Shared with other postings; a closing waits for it. Taken before the number, always in this order.
         DB::select('select pg_advisory_xact_lock_shared(hashtextextended(?, 0))', [$this->closingLock()]);
+        // The same for the rules on evidence, which PostgreSQL applies.
+        DB::select('select pg_advisory_xact_lock_shared(hashtextextended(?, 0))', ["financial_document_rules:{$this->context->id()}"]);
         $closed = FinancialClosing::closedThrough();
         $setup = FinancialSetup::first();
 
@@ -254,6 +257,14 @@ class TransactionService extends FinanceService
             $this->ensure($closed === null || $draft->transaction_date->toDateString() > $closed, 'transaction_date',
                 "The books are closed through {$closed}. ".($draft->reverses_transaction_id === null ? 'Change the date.' : 'Cancel this reversal and record it again.'));
         }
+    }
+
+    /** Never asked of a reversal or assistance, where the money has changed hands already. */
+    private function ensureHasEvidence(FinancialTransaction $transaction): void
+    {
+        $isNeeded = DB::table('financial_transaction_requirements')->where('financial_transaction_id', $transaction->id)->value('mode') === 'before_posting';
+        $this->ensure(! $isNeeded || DB::table('document_evidence')->where('financial_transaction_id', $transaction->id)->where('counts', true)->exists(),
+            'documents', 'Someone must accept a document as evidence before this is posted.');
     }
 
     protected function ensureCanTake(FinancialAccount $account, FinancialTransaction $transaction, ?FinancialTransaction $reversal): void

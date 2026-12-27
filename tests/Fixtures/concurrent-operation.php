@@ -17,6 +17,8 @@ use App\Domain\Beneficiaries\Services\FamilyMembershipService;
 use App\Domain\Beneficiaries\Services\FamilyService;
 use App\Domain\Documents\Models\Document;
 use App\Domain\Documents\Services\DocumentAccess;
+use App\Domain\Documents\Services\DocumentDecisions;
+use App\Domain\Documents\Services\EvidenceRequirements;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\Services\AccountService;
@@ -72,6 +74,9 @@ try {
             'approve' => $service(ApprovalService::class)->decide($actor, $request(), ApprovalDecision::Approve, ['step_id' => $secondId]),
             'allocate' => $service(AllocationService::class)->allocate($actor, $request(), ['approved_item_id' => $secondId, 'quantity' => 600, 'client_reference' => (string) Str::uuid()]),
             'mark-ordinary' => $service(DocumentAccess::class)->markSensitive($actor, Document::findOrFail($firstId), ['is_sensitive' => false]),
+            'accept-document' => $service(DocumentDecisions::class)->accept($actor, Document::findOrFail($firstId), ['version' => $secondId]),
+            'reject-document' => $service(DocumentDecisions::class)->reject($actor, Document::findOrFail($firstId), ['reason' => $secondId]),
+            'evidence-rule' => $service(EvidenceRequirements::class)->addRule($actor, json_decode($firstId, true)),
             'release' => $service(AllocationService::class)->release($actor, Allocation::findOrFail($secondId), ['reason' => 'x']),
             'close' => $service(AllocationService::class)->close($actor, $request(), ['reason' => 'x']),
             'reverse' => $service(DistributionService::class)->reverse($actor, Distribution::findOrFail($secondId), ['reason' => 'x']),

@@ -17,7 +17,7 @@ reversals, 6C.0 closing of books, 6C.1 setup and payments of assistance, 6C.2 re
 | Deliveries dated in closed books? | Refused |
 | Foreign currency? | Later; accounts are in the organization's currency |
 | Must an organization use finance? | No, but once set up, every delivery of money needs a payment |
-| Documents? | Last, in 6D. [Design](../architecture/financial-documents-design.md) approved 2026-12-27; [built so far](../documents.md): 6D.1 and 6D.2, uploading and scanning |
+| Documents? | Last, in 6D. [Design](../architecture/financial-documents-design.md) approved 2026-12-27; [built so far](../documents.md): 6D.1 to 6D.4, all but keeping, deleting and restoring files |
 | Separate lines and expenses tables? | No; one row per transaction, so a transfer cannot be half saved |
 
 ## Scope change: closing of books moved from 6B to 6C
@@ -100,4 +100,10 @@ were built last.
 - The uploader cannot mark their own document as ordinary, as the design says; PostgreSQL enforces it, like the rule for assistance.
 - Entries in a document's history are saved one after the other, with a lock until the commit, so that none can appear before one that others have seen already.
 - Addresses differ slightly from the design: `/download` instead of `/file`, and `POST` instead of `PATCH` for sensitivity.
-- The tables for acceptance and rules wait for 6D.4. Until then they would be open to writing without what protects them.
+- Documents, 6D.4: files that are infected or cannot be scanned do not count among the ten of a transaction, because ten of them would otherwise keep out the real receipt. With them there
+  are at most 30. Approved with 6D.4.
+- `financial_transactions` has two new triggers, not one as planned. The second makes every change of a draft raise its version. Without it, direct SQL could raise the amount after a
+  document was accepted for a smaller one.
+- PostgreSQL also checks the permissions of whoever decides on a document, which goes beyond the design. It still cannot know whether that person sent the request.
+- A withdrawn document never counts again, but a rejected one can be accepted after a second look. The design left the second open.
+- A reversed transaction without evidence stays in the list of what is missing, as the design says, but is marked. Whether corrected mistakes should leave it is open.

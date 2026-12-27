@@ -37,7 +37,7 @@ class FinanceAccessTest extends FinanceTestCase
         foreach ($this->routes() as [, $method, $path, $data]) {
             $response = $this->send($user, $method, $path, $data);
             match (true) {
-                in_array([$method, $path], [['GET', '/financial-accounts'], ['GET', '/financial-transactions']], true) => $response->assertOk()->assertJsonPath('total', 0),
+                in_array([$method, $path], [['GET', '/financial-accounts'], ['GET', '/financial-transactions'], ['GET', '/financial-documents/missing']], true) => $response->assertOk()->assertJsonPath('total', 0),
                 [$method, $path] === ['GET', '/financial-categories'] => $response->assertOk(),
                 $path === '/financial-reports/balances' => $response->assertOk()->assertJsonPath('accounts', []),
                 Str::startsWith($path, '/financial-reports/') => $response->assertOk()->assertJsonPath('branches', []),
@@ -281,6 +281,13 @@ class FinanceAccessTest extends FinanceTestCase
             [[...$view, 'financial_documents.view', 'financial_documents.view_sensitive'], 'GET', "{$document}/history", []],
             [[...$view, 'financial_documents.view', 'financial_documents.view_sensitive'], 'POST', "{$document}/sensitivity", ['is_sensitive' => true]],
             [['financial_documents.manage_rules'], 'GET', '/financial-documents/scanning', []],
+            [[...$view, 'financial_documents.view', 'financial_documents.view_sensitive', 'financial_documents.accept'], 'POST', "{$document}/accept", ['version' => 1]],
+            [[...$view, 'financial_documents.view', 'financial_documents.view_sensitive', 'financial_documents.accept'], 'POST', "{$document}/reject", ['reason' => 'x']],
+            [[...$view, 'financial_documents.view', 'financial_documents.view_sensitive', 'financial_documents.accept'], 'POST', "{$document}/withdraw", ['reason' => 'x']],
+            [[...$view, 'financial_documents.view'], 'GET', '/financial-documents/missing', []],
+            [$view, 'GET', "{$transaction}/evidence", []],
+            [['financial_documents.manage_rules'], 'GET', '/financial-document-rules', []],
+            [['financial_documents.manage_rules'], 'POST', '/financial-document-rules', ['kind' => 'expense', 'amount_from' => 0, 'mode' => 'follow_up']],
         ];
     }
 

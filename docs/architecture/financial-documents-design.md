@@ -317,7 +317,7 @@ protects them.
 |---|---|---|
 | **D1** | Where are files stored at first? | Private, encrypted folder on the server. This departs from the approved architecture, which names object storage |
 | **D2** | Encrypt files in the application as well as the disk? | Yes, with a tested second copy of the key |
-| **D3** | Which files? | PDF, JPEG, PNG; 10 MB each; 10 per transaction |
+| **D3** | Which files? | PDF, JPEG, PNG; 10 MB each; 10 per transaction. Approved with 6D.4: unusable files do not count among them, but with them there are at most 30 |
 | **D4** | How are files scanned? | ClamAV on the server with its own database role; no scan, no access |
 | **D5** | What happens to infected files? | Delete the bytes at once, keep the record. Approved with 6D.3: a file that was clean before is blocked, but its bytes are kept |
 | **D6** | Who accepts? | Neither the uploader nor the recorder. The poster may |

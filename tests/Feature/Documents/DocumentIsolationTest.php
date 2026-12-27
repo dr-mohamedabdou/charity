@@ -13,7 +13,7 @@ use Tests\Feature\RunsConcurrently;
 /** Row-level security, privileges, constraints and triggers, using plain queries as the runtime role and as the scanner's. */
 class DocumentIsolationTest extends FinanceTestCase
 {
-    use RunsConcurrently;
+    use InventedFiles, RunsConcurrently;
 
     private const CHECK = '23514';
 
@@ -315,6 +315,7 @@ class DocumentIsolationTest extends FinanceTestCase
     {
         $migration = require database_path(self::MIGRATION);
         $undo = fn (Closure $then) => $this->asOwner(function () use ($migration, $then) {
+            $this->dropWhatCameLater();
             // Its view reads these tables.
             (require database_path('migrations/2027_01_06_000001_open_documents.php'))->down();
             $migration->down();

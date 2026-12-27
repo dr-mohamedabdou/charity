@@ -12,6 +12,7 @@ use App\Http\Controllers\Finance\FinancialAccountController;
 use App\Http\Controllers\Finance\FinancialCategoryController;
 use App\Http\Controllers\Finance\FinancialClosingController;
 use App\Http\Controllers\Finance\FinancialDocumentController;
+use App\Http\Controllers\Finance\FinancialEvidenceController;
 use App\Http\Controllers\Finance\FinancialReportController;
 use App\Http\Controllers\Finance\FinancialSetupController;
 use App\Http\Controllers\Finance\FinancialTransactionController;
@@ -176,6 +177,16 @@ Route::middleware('tenant')->group(function () {
             Route::get('/financial-documents/{document}/history', 'history')->whereUuid('document')->middleware(['can:financial_transactions.view', 'can:financial_documents.view']);
             Route::post('/financial-documents/{document}/sensitivity', 'sensitivity')->whereUuid('document');
             Route::get('/financial-documents/scanning', 'scanning')->middleware('can:financial_documents.manage_rules');
+        });
+        Route::controller(FinancialEvidenceController::class)->group(function () {
+            // Decisions and rules are authorized by their services.
+            Route::post('/financial-documents/{document}/accept', 'accept')->whereUuid('document');
+            Route::post('/financial-documents/{document}/reject', 'reject')->whereUuid('document');
+            Route::post('/financial-documents/{document}/withdraw', 'withdraw')->whereUuid('document');
+            Route::get('/financial-documents/missing', 'missing')->middleware(['can:financial_transactions.view', 'can:financial_documents.view']);
+            Route::get('/financial-transactions/{transaction}/evidence', 'show')->middleware('can:financial_transactions.view');
+            Route::get('/financial-document-rules', 'rules');
+            Route::post('/financial-document-rules', 'addRule');
         });
         Route::controller(FinancialSetupController::class)->prefix('/financial-setup')->group(function () {
             Route::get('/', 'show');

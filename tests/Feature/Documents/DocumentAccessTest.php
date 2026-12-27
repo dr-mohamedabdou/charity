@@ -386,11 +386,18 @@ class DocumentAccessTest extends FinanceTestCase
         $default = DB::getDefaultConnection();
         DB::setDefaultConnection('pgsql_owner');
         try {
-            $this->assertSqlState(self::CHECK, fn () => DB::transaction(fn () => $migrations[0]->down()));
+            $this->assertSqlState(self::CHECK, fn () => DB::transaction(function () use ($migrations) {
+                $this->dropWhatCameLater();
+                $migrations[0]->down();
+            }));
             // The one before refuses by itself as well.
-            $this->assertSqlState(self::CHECK, fn () => DB::transaction(fn () => $migrations[1]->down()));
+            $this->assertSqlState(self::CHECK, fn () => DB::transaction(function () use ($migrations) {
+                $this->dropWhatCameLater();
+                $migrations[1]->down();
+            }));
             DB::statement('TRUNCATE tenants CASCADE');
             DB::beginTransaction();
+            $this->dropWhatCameLater();
             $before = $this->protections();
             $migrations[0]->down();
             // What the one before had made.

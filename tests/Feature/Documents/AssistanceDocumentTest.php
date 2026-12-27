@@ -4,6 +4,7 @@ namespace Tests\Feature\Documents;
 
 use App\Domain\Assistance\Services\DistributionService;
 use App\Domain\Documents\DocumentStore;
+use App\Domain\Identity\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -15,6 +16,8 @@ class AssistanceDocumentTest extends PaymentTestCase
 {
     use InventedFiles;
 
+    private ?User $reverser = null;
+
     public function test_they_are_always_sensitive(): void
     {
         Storage::fake(DocumentStore::DISK);
@@ -22,7 +25,7 @@ class AssistanceDocumentTest extends PaymentTestCase
         $this->setUpFinance();
         $box = $this->account('BOX', 100);
         $delivery = $this->act(DistributionService::class, 'deliver', $this->admin, $this->request, $this->delivery([$this->money->id => 5], ['delivery_method' => 'cash', 'account_id' => $box->id]));
-        $this->act(DistributionService::class, 'reverse', $this->createUser($this->tenantA, 'reverser@a.test', ['assistance_distributions.reverse', 'financial_transactions.reverse', 'financial_accounts.oversee'], ['A1']),
+        $this->act(DistributionService::class, 'reverse', $this->reverser(),
             $delivery, ['reason' => 'x', 'kind' => 'refund', 'returned_on' => $delivery->distributed_on->toDateString(), 'account_id' => $box->id]);
         $manager = $this->createUser($this->tenantA, 'manager@a.test', ['financial_transactions.view', 'financial_documents.view', 'financial_documents.view_sensitive', 'financial_accounts.oversee'], ['A1']);
         $transactions = $this->withDatabaseTenant($this->tenantA, fn () => DB::table('financial_transactions')->where('assistance_distribution_id', $delivery->id)->pluck('id'));
@@ -50,6 +53,50 @@ class AssistanceDocumentTest extends PaymentTestCase
             $this->owner()->statement('ALTER TABLE document_events ENABLE TRIGGER document_events_check');
         }
         $this->assertTrue($this->withDatabaseTenant($this->tenantA, fn () => DB::table('document_sensitivity')->where('document_id', $old)->value('is_sensitive')));
+    }
+
+    /** The money has changed hands. Refusing to record that would make the books wrong. */
+    public function test_assistance_and_its_refund_never_wait_for_evidence(): void
+    {
+        $this->setUpFinance();
+        $box = $this->account('BOX', 100);
+        $rule = fn (string $kind, string $mode = 'follow_up') => $this->send($this->admin, 'POST', '/financial-document-rules', ['kind' => $kind, 'amount_from' => 0, 'mode' => $mode])->assertCreated();
+        // Those for ordinary expenses and income do not apply.
+        $rule('expense', 'before_posting');
+        $rule('income', 'before_posting');
+        $deliver = fn () => $this->act(DistributionService::class, 'deliver', $this->admin, $this->request, $this->delivery([$this->money->id => 5], ['delivery_method' => 'cash', 'account_id' => $box->id]));
+        $modes = fn (string $delivery) => $this->withDatabaseTenant($this->tenantA, fn () => DB::table('financial_transactions as t')->leftJoin('financial_evidence_checks as c', 'c.financial_transaction_id', 't.id')
+            ->where('assistance_distribution_id', $delivery)->orderBy('transaction_number')->pluck('c.mode')->all());
+        $this->assertSame([null], $modes($deliver()->id));
+
+        $rule('assistance');
+        $rule('refund');
+        $delivery = $deliver();
+        $this->act(DistributionService::class, 'reverse', $this->reverser(), $delivery, ['reason' => 'x', 'kind' => 'refund', 'returned_on' => $delivery->distributed_on->toDateString(), 'account_id' => $box->id]);
+        $this->assertSame(['follow_up', 'follow_up'], $modes($delivery->id));
+        $wrong = $deliver();
+        $this->act(DistributionService::class, 'reverse', $this->reverser(), $wrong, ['reason' => 'x', 'kind' => 'correction']);
+        $this->assertSame(['follow_up', null], $modes($wrong->id));
+        $this->assertCount(3, $this->send($this->admin, 'GET', '/financial-documents/missing')->assertOk()->json('data'));
+    }
+
+    /** Paid before finance was set up, so its refund is income. */
+    public function test_money_back_from_an_old_delivery_is_a_refund(): void
+    {
+        $old = $this->act(DistributionService::class, 'deliver', $this->admin, $this->request, $this->delivery([$this->money->id => 5], ['delivery_method' => 'cash', 'distributed_on' => '2026-06-17']));
+        $this->setUpFinance();
+        $box = $this->account('BOX');
+        foreach (['income' => 'before_posting', 'refund' => 'follow_up'] as $kind => $mode) {
+            $this->send($this->admin, 'POST', '/financial-document-rules', ['kind' => $kind, 'amount_from' => 0, 'mode' => $mode])->assertCreated();
+        }
+        $this->act(DistributionService::class, 'reverse', $this->reverser(), $old, ['reason' => 'x', 'kind' => 'refund', 'returned_on' => '2026-06-19', 'account_id' => $box->id]);
+        $this->assertSame(['income'], array_column($this->send($this->admin, 'GET', '/financial-documents/missing')->assertOk()->json('data'), 'type'));
+    }
+
+    /** Someone other than the person who delivered. */
+    private function reverser(): User
+    {
+        return $this->reverser ??= $this->createUser($this->tenantA, 'reverser@a.test', ['assistance_distributions.reverse', 'financial_transactions.reverse', 'financial_accounts.oversee'], ['A1']);
     }
 
     /** With direct SQL, as the application's role. */

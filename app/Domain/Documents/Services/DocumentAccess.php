@@ -9,6 +9,7 @@ use App\Domain\Documents\Models\Document;
 use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\Services\TransactionService;
+use App\Domain\Finance\TransactionStatus;
 use App\Domain\Identity\Models\User;
 use App\Domain\Identity\Services\AccessControl;
 use App\Domain\Identity\Services\SecurityLog;
@@ -31,6 +32,8 @@ class DocumentAccess
 
     public const VIEW_SENSITIVE = 'financial_documents.view_sensitive';
 
+    public const ACCEPT = 'financial_documents.accept';
+
     private const CHECK_VIOLATION = '23514';
 
     public function __construct(
@@ -45,14 +48,14 @@ class DocumentAccess
         $rights = $this->rights($actor, $transaction);
         $this->ensureAllowed($rights['ordinary']);
 
-        return $this->described($transaction)->get()->map(fn (Document $document) => $this->present($rights, $document))->all();
+        return $this->described($transaction)->get()->map(fn (Document $document) => $this->present($actor, $rights, $transaction, $document))->all();
     }
 
     public function describe(User $actor, Document $document): array
     {
         $transaction = $this->transactionOf($document);
 
-        return $this->present($this->rights($actor, $transaction), $this->described($transaction)->findOrFail($document->id));
+        return $this->present($actor, $this->rights($actor, $transaction), $transaction, $this->described($transaction)->findOrFail($document->id));
     }
 
     /**
@@ -126,16 +129,18 @@ class DocumentAccess
         }
     }
 
-    /** What people did with it and what scans said, latest first, for whoever may open it as far as its content goes. */
+    /** What people did with it, what they decided and what scans said, latest first, for whoever may open it as far as its content goes. */
     public function history(User $actor, Document $document): LengthAwarePaginator
     {
         $this->ensureAllowed($this->mayOpen($actor, $document));
         $scans = DB::table('document_scans')->where('document_id', $document->id)
-            ->selectRaw("scanned_at as at, 'scanned' as event, null::uuid as actor_user_id, result, finding, id");
+            ->selectRaw("scanned_at as at, 'scanned' as event, null::uuid as actor_user_id, result, finding, null as reason, id");
+        $decisions = DB::table('financial_document_decisions')->where('document_id', $document->id)
+            ->selectRaw('created_at as at, decision as event, decided_by_user_id, null as result, null as finding, reason, id');
 
         return DB::query()->fromSub(DB::table('document_events')->where('document_id', $document->id)
-            ->selectRaw('created_at as at, event, actor_user_id, null as result, null as finding, id')->unionAll($scans), 'history')
-            ->select('at', 'event', 'actor_user_id', 'result', 'finding')->orderByDesc('at')->orderBy('id')->paginate(50);
+            ->selectRaw('created_at as at, event, actor_user_id, null as result, null as finding, null as reason, id')->unionAll($scans)->unionAll($decisions), 'history')
+            ->select('at', 'event', 'actor_user_id', 'result', 'finding', 'reason')->orderByDesc('at')->orderBy('id')->paginate(50);
     }
 
     /** The latest that nobody can open, of those transactions whose documents this user may see. */
@@ -157,6 +162,14 @@ class DocumentAccess
             ->orderByDesc('scanned_at')->orderBy('id')->limit(50)->get()->all();
     }
 
+    /** By permission, branch and account. The uploader and whoever recorded the transaction are still left out. */
+    public function mayDecide(User $actor, Document $document, FinancialTransaction $transaction): bool
+    {
+        $rights = $this->rights($actor, $transaction);
+
+        return $rights['accept'] && $rights[$this->isSensitive($document) ? 'sensitive' : 'ordinary'];
+    }
+
     /** By permission, branch and account. Says nothing about the scan. */
     private function mayOpen(User $actor, Document $document): bool
     {
@@ -164,16 +177,16 @@ class DocumentAccess
     }
 
     /**
-     * Which of its documents this user may open. One account of the transaction must allow it, with all permissions there.
+     * Which of its documents this user may open, and whether they may decide on those. One account of the transaction must allow it, with all permissions there.
      *
-     * @return array{ordinary: bool, sensitive: bool}
+     * @return array{ordinary: bool, sensitive: bool, accept: bool}
      */
     private function rights(User $actor, FinancialTransaction $transaction): array
     {
         $allows = fn (string $permission) => fn (FinancialAccount $account) => Gate::forUser($actor)->allows($permission, $account);
         $accounts = $transaction->accounts()->get()->filter($allows(TransactionService::VIEW))->filter($allows(self::VIEW));
 
-        return ['ordinary' => $accounts->isNotEmpty(), 'sensitive' => $accounts->contains($allows(self::VIEW_SENSITIVE))];
+        return ['ordinary' => $accounts->isNotEmpty(), 'sensitive' => $accounts->contains($allows(self::VIEW_SENSITIVE)), 'accept' => $accounts->contains($allows(self::ACCEPT))];
     }
 
     private function isSensitive(Document $document): bool
@@ -181,7 +194,7 @@ class DocumentAccess
         return DB::table('document_sensitivity')->where('document_id', $document->id)->value('is_sensitive') !== false;
     }
 
-    private function transactionOf(Document $document): FinancialTransaction
+    public function transactionOf(Document $document): FinancialTransaction
     {
         return FinancialTransaction::findOrFail(DB::table('financial_transaction_documents')->where('document_id', $document->id)->value('financial_transaction_id'));
     }
@@ -214,20 +227,32 @@ class DocumentAccess
             ->join('financial_transaction_documents as link', fn ($join) => $join->on('link.document_id', 'documents.id')->on('link.tenant_id', 'documents.tenant_id'))
             ->join('document_states as states', fn ($join) => $join->on('states.document_id', 'documents.id')->on('states.tenant_id', 'documents.tenant_id'))
             ->join('document_sensitivity as marks', fn ($join) => $join->on('marks.document_id', 'documents.id')->on('marks.tenant_id', 'documents.tenant_id'))
+            ->join('document_evidence as evidence', fn ($join) => $join->on('evidence.document_id', 'documents.id')->on('evidence.tenant_id', 'documents.tenant_id'))
             ->where('link.financial_transaction_id', $transaction->id)
-            ->select('documents.*', 'states.state', 'marks.is_sensitive')
+            ->select('documents.*', 'states.state', 'marks.is_sensitive', 'evidence.decision', 'evidence.reason', 'evidence.decided_by_user_id', 'evidence.decided_at', 'evidence.counts as is_evidence')
+            ->selectRaw("exists (select 1 from documents o join financial_transaction_documents l on l.tenant_id = o.tenant_id and l.document_id = o.id
+                join financial_transactions t on t.tenant_id = l.tenant_id and t.id = l.financial_transaction_id
+                where o.tenant_id = documents.tenant_id and o.sha256 = documents.sha256 and t.id <> link.financial_transaction_id and t.status <> 'cancelled') as is_same_file_used_elsewhere")
             // Evidence that came after the books of its day were closed.
             ->selectRaw('coalesce((select closed_through >= ? from financial_closings c where c.tenant_id = documents.tenant_id and c.created_at <= documents.created_at
                 order by number desc limit 1), false) as is_added_after_closing', [$transaction->transaction_date->toDateString()])
             ->orderBy('documents.created_at')->orderBy('documents.id');
     }
 
-    private function present(array $rights, Document $document): array
+    private function present(User $actor, array $rights, FinancialTransaction $transaction, Document $document): array
     {
+        $mayOpen = $rights[$document->is_sensitive ? 'sensitive' : 'ordinary'];
+        $mayDecide = $mayOpen && $rights['accept'] && ! in_array($actor->id, [$document->uploaded_by_user_id, $transaction->recorded_by_user_id], true);
+
         return [
-            ...$document->toArray(),
+            ...array_diff_key($document->toArray(), ['reason' => 1, 'is_same_file_used_elsewhere' => 1]),
             ...($rights['sensitive'] ? ['original_name' => $document->original_name] : []),
-            'can_download' => $document->state === 'clean' && $rights[$document->is_sensitive ? 'sensitive' : 'ordinary'],
+            // It says something about the content.
+            ...($mayOpen ? ['reason' => $document->reason] : []),
+            // A warning for whoever decides. Where else it was used is not said, because they may not see that.
+            ...($mayDecide ? ['is_same_file_used_elsewhere' => $document->is_same_file_used_elsewhere] : []),
+            'can_download' => $document->state === 'clean' && $mayOpen,
+            'can_accept' => $mayDecide && $document->state === 'clean' && ! $document->is_evidence && $document->decision !== 'withdrawn' && $transaction->status !== TransactionStatus::Cancelled,
         ];
     }
 

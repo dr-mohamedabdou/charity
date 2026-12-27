@@ -3,21 +3,22 @@
 Receipts, invoices and other evidence for financial transactions. The approved design, with its reasons, is in
 [financial-documents-design.md](architecture/financial-documents-design.md). Code: `app/Domain/Documents`.
 
-**Files can be uploaded, are scanned, and can be downloaded (phases 6D.1 to 6D.3).** Nobody can accept a document as evidence yet, no transaction requires one, and
-**backups do not cover the files**. So do not let anyone upload real documents before 6D.5.
+**Files can be uploaded, are scanned, can be downloaded, and count as evidence once someone accepted them (phases 6D.1 to 6D.4).** But
+**backups do not cover the files**, and nothing can be removed yet. So do not let anyone upload real documents before 6D.5.
 
 | Built | Not built yet |
 |---|---|
-| Tables, isolation between organizations, permanent history | Acceptance, rules, the check when posting, and their tables (6D.4) |
-| Encrypted files outside the web root | Removal, deletion on request, retention, backup and restore of files (6D.5) |
+| Tables, isolation between organizations, permanent history | Removal, deletion on request, retention, backup and restore of files (6D.5) |
+| Encrypted files outside the web root | |
 | Uploading, with checks of the content | |
 | Scanning with ClamAV, through a database role that alone can save results | |
 | Removing leftovers, warnings | |
 | Lists, downloads, marking as ordinary, showing the history | |
+| Acceptance, rules, the check when posting, the list of missing evidence | |
 
 ## Three facts, kept apart
 
-**Uploaded** is a row in `documents`. **Scanned** is what `document_states` shows. **Accepted** will be a person's decision. None follows from another,
+**Uploaded** is a row in `documents`. **Scanned** is what `document_states` shows. **Accepted** is [a person's decision](#evidence). None follows from another,
 and "clean" says only that a scanner found nothing it knows.
 
 | State | When |
@@ -45,7 +46,7 @@ and access to one of the transaction's accounts. Drafts and posted transactions 
 | Images over 100 million pixels | The size in the header. Nothing is unpacked |
 | Incomplete PDFs | The end is missing. **Damage in the middle is not noticed** |
 | PDFs with a password or restrictions | They have an entry `/Encrypt` |
-| More than 10 MB, or more than ten for a transaction | Before anything is saved |
+| More than 10 MB, or more than ten for a transaction | Before anything is saved. Files that are `infected` or `unscannable` do not count among the ten, but with them there are at most 30 |
 | More than 30 attempts a minute by a person, or 600 saved an hour by an organization | Refused attempts do not count for the organization |
 | Everything, once the disk is 85% full | `DOCUMENTS_MAX_DISK_USAGE` |
 
@@ -103,6 +104,57 @@ One account must open the transaction with all permissions: they are not added u
 **Found infected later:** nobody can open the file any more, administrators included, and the administrators' overview shows it with `was_clean`. The encrypted
 content is kept, which was approved as an exception to deleting infected files at once. Whoever downloaded it before is in the history; tell them.
 
+## Evidence
+
+| Request | Does |
+|---|---|
+| `POST /financial-documents/{document}/accept` with `version` | Makes a clean document count for its transaction. The version is that of the transaction, as the person saw it |
+| `POST /financial-documents/{document}/reject` with `reason` | Says that it is no evidence. Also takes back an acceptance, as long as the transaction is a draft |
+| `POST /financial-documents/{document}/withdraw` with `reason` | For accepted evidence that turns out to be wrong after posting. It never counts again; upload another one |
+| `GET /financial-transactions/{transaction}/evidence` | `mode`: for a draft what is needed now, for a posted one what was needed then. `has_evidence`: whether there is some now |
+| `GET /financial-documents/missing` | Posted transactions of one's accounts that need evidence and have none, oldest first |
+| `GET`, `POST /financial-document-rules` with `kind`, `amount_from`, `mode` | The rules, all there ever were, and a new one |
+
+**Accepted does not mean genuine.** A forged receipt can pass the scan and be accepted by mistake.
+
+- **Who decides:** someone with `financial_transactions.view`, `financial_documents.view` and `financial_documents.accept`, for a sensitive document also
+  `financial_documents.view_sensitive`, and access to one of the transaction's accounts. **Never whoever uploaded it or recorded the transaction**, administrators
+  included. Whoever posts may decide too, so two people are enough. Nothing checks that they opened the file; the history shows whether they did.
+- **An acceptance is for the draft as it was.** After any change to the draft it no longer counts, and must be given again.
+- The latest decision counts, and all of them stay in the history. A rejected document can be accepted after a second look.
+- If the scanner finds something later, or can no longer scan the file, the acceptance stays in the history but does not count: `decision` is `accepted` and `is_evidence` is false.
+- `is_same_file_used_elsewhere` warns whoever may decide that the identical file belongs to another transaction that was not cancelled. **A new photo of the same receipt is not noticed.**
+- `reason` is shown to people who may open the document.
+
+### Rules
+
+Without a rule, nothing is asked for. Each organization adds its own, with `financial_documents.manage_rules` and access to the whole organization.
+
+| `mode` | Posting | Afterwards |
+|---|---|---|
+| `none` | Allowed | |
+| `follow_up` | Allowed | Listed as missing until a document is accepted |
+| `before_posting` | **Refused by PostgreSQL** without accepted evidence. There is no way around it | Listed if the evidence is withdrawn |
+
+| `kind` | Which | Modes |
+|---|---|---|
+| `income`, `expense`, `transfer`, `opening_balance` | Those types, except what follows | All |
+| `refund` | Money that came back, also from assistance | `none`, `follow_up` |
+| `assistance` | Payments of assistance | `none`, `follow_up` |
+| | Corrections of mistakes need no document. Their written reason explains them | |
+
+- **The rule with the highest `amount_from` that is reached applies.** For example `follow_up` from 0 and `before_posting` from 5000.
+- Rules are never changed or removed. A new one for the same kind and amount replaces the old one; to take back a step, give it the mode of the step below.
+- **The rule at the moment of posting counts**, also for drafts recorded earlier. A later one changes nothing for what is posted, and what was posted before the first rule is never listed.
+- Money for assistance and refunds has changed hands already, so recording it never waits.
+- With `before_posting` for income, someone else must accept, although one person can otherwise post it.
+- A charity where only one person handles finance cannot use `before_posting`.
+- If the scanner is down for long, nothing can be accepted. Someone can add a rule with `follow_up` meanwhile; that stays on record.
+- A transaction that was reversed stays in the list, with `is_reversed`, until a document is accepted.
+
+**Closing the books** does not wait for evidence. Its answer says in `missing_evidence` how many transactions of the days just closed still lack it, in the whole
+organization. Documents can be added and accepted afterwards, because they change no figure.
+
 ## Leftover files
 
 If an upload fails between saving the file and its record, the file is removed; if the server stops just then, it stays. `php artisan documents:clean-up`
@@ -121,7 +173,8 @@ A file uploaded just before the snapshot was restored, and seen by neither, is s
 
 ## Enforced by PostgreSQL
 
-Row-level security is forced on `documents`, `document_scans`, `financial_transaction_documents` and `document_events`. No row can be changed or
+Row-level security is forced on `documents`, `document_scans`, `financial_transaction_documents`, `document_events`, `financial_document_decisions`,
+`financial_document_rules` and `financial_evidence_checks`. No row can be changed or
 deleted by the application, and times are set by PostgreSQL.
 
 | Rule | By |
@@ -131,7 +184,11 @@ deleted by the application, and times are set by PostgreSQL.
 | A result belongs to exactly the uploaded bytes | Foreign key that includes the SHA-256 |
 | PDF, JPEG or PNG, up to 10 MB; no path in the name | Constraints. They check what is recorded, **not** the file itself: `FileInspector` does that |
 | A document belongs to one transaction, for good | Primary key, and a check at the commit |
-| At most ten for a transaction, also at the same moment | Trigger with a lock |
+| At most ten for a transaction, and 30 with those that cannot be used, also at the same moment | Trigger with a lock |
+| Only a clean document is accepted, for the present version, by someone with the permissions who neither uploaded nor recorded | Trigger that locks the draft |
+| Every change to a draft raises its version | Trigger. Otherwise direct SQL could change the amount after an acceptance |
+| No posting without the evidence that a rule asks for; and what was asked for is saved | Trigger when posting. The application cannot write that record by itself |
+| A new rule waits for postings that have begun, and later ones wait for it | Lock |
 | New documents are sensitive | Default that the application cannot choose |
 | Only a clean document has a record of a download | Trigger. The application sends a file only after that record is saved |
 | Nobody marks their own document as ordinary, and nobody one for assistance | Trigger, which needs the link to the transaction first; and the view ignores older marks that break this |
@@ -140,7 +197,8 @@ deleted by the application, and times are set by PostgreSQL.
 | Posted transactions stay as they are | Nothing is added to `financial_transactions` |
 | No rollback once there is a document | The migration's `down()` |
 
-**Whom an entry names is not checked**, except for the upload and for marks: direct SQL as the application's role could record a download by somebody else. New events must be added
+**Whom an entry names is not checked**, except for the upload and for marks: direct SQL as the application's role could record a download by somebody else. It could
+also accept a document in the name of someone who has the permissions. New events must be added
 to the constraint `document_events_known_check`.
 
 `charity_scanner` protects against mistakes in the application and against SQL injection. It does **not** protect against someone who controls the server and
@@ -184,12 +242,15 @@ If the role has another name, set `DB_SCANNER_USERNAME` where migrations are run
 changes no existing table. `2027_01_05_000001_let_the_scanner_find_tenants` adds only a function,
 and `2027_01_06_000001_open_documents` a view and two triggers. The code of 6D.3 needs it: with the older database, uploads and lists fail.
 `2027_01_07_000001_strengthen_document_history` replaces that view and one trigger function, and adds a constraint and an index.
+`2027_01_08_000001_accept_documents_as_evidence` adds three tables, two views and two triggers on `financial_transactions`. **From then on each posting needs them**,
+but nothing else changes until an organization adds its first rule. The code of 6D.4 needs it: with the older database, nothing can be posted.
 
-**3. Verify.** The query returns 4 rows, all `t`:
+**3. Verify.** The query returns 7 rows, all `t`:
 
 ```sql
 SELECT relname, relrowsecurity AND relforcerowsecurity AS isolated FROM pg_class
-WHERE relkind = 'r' AND relname IN ('documents', 'document_scans', 'document_events', 'financial_transaction_documents');
+WHERE relkind = 'r' AND relname IN ('documents', 'document_scans', 'document_events', 'financial_transaction_documents',
+    'financial_document_decisions', 'financial_document_rules', 'financial_evidence_checks');
 ```
 
 **4. The key and the folder.** Put `DOCUMENTS_KEY` ([above](#the-key)) and `DOCUMENTS_ROOT` into `.env`. The folder must belong to the application's user of

@@ -30,7 +30,10 @@ class DocumentService
 
     public const UPLOAD = 'financial_documents.upload';
 
+    /** Those that nobody can ever open are not counted here. */
     private const MAX_PER_TRANSACTION = 10;
+
+    private const MAX_WITH_USELESS = 30;
 
     /** So that no organization fills the disk or the scanner's queue. */
     private const MAX_PER_HOUR = 600;
@@ -121,8 +124,10 @@ class DocumentService
         $this->ensure($status !== TransactionStatus::Cancelled, 'status', 'The transaction was cancelled.');
         // The same lock as in PostgreSQL, which has the last word.
         DB::select('select pg_advisory_xact_lock(hashtextextended(?, 0))', ["financial_documents:{$transaction->id}"]);
-        $this->ensure(DB::table('financial_transaction_documents')->where('financial_transaction_id', $transaction->id)->count() < self::MAX_PER_TRANSACTION,
-            'file', 'A transaction has at most ten documents.');
+        $states = DB::table('document_states as s')->join('financial_transaction_documents as l', fn ($join) => $join->on('l.document_id', 's.document_id')->on('l.tenant_id', 's.tenant_id'))
+            ->where('l.financial_transaction_id', $transaction->id)->pluck('s.state');
+        $this->ensure($states->diff(['infected', 'unscannable'])->count() < self::MAX_PER_TRANSACTION, 'file', 'A transaction has at most ten documents.');
+        $this->ensure($states->count() < self::MAX_WITH_USELESS, 'file', 'Too many files of this transaction could not be used. It takes no more.');
     }
 
     /** Only for people to recognize the file. It is never part of a path. */
