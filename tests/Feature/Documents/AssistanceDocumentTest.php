@@ -39,5 +39,30 @@ class AssistanceDocumentTest extends PaymentTestCase
                 'tenant_id' => $this->tenantA->id, 'document_id' => $id, 'event' => 'marked_ordinary', 'actor_user_id' => $manager->id,
             ])));
         }
+
+        // Nor by marking it before it is known what it belongs to.
+        $this->assertSqlState('23514', fn () => $this->markedFirst($transactions[0], $manager->id));
+        // One from before that was checked does not count. Only the owner of the tables can bring it about now.
+        $this->owner()->statement('ALTER TABLE document_events DISABLE TRIGGER document_events_check');
+        try {
+            $old = $this->markedFirst($transactions[0], $manager->id);
+        } finally {
+            $this->owner()->statement('ALTER TABLE document_events ENABLE TRIGGER document_events_check');
+        }
+        $this->assertTrue($this->withDatabaseTenant($this->tenantA, fn () => DB::table('document_sensitivity')->where('document_id', $old)->value('is_sensitive')));
+    }
+
+    /** With direct SQL, as the application's role. */
+    private function markedFirst(string $transaction, string $by): string
+    {
+        return $this->withDatabaseTenant($this->tenantA, function () use ($transaction, $by) {
+            [$own, $id] = [['tenant_id' => $this->tenantA->id], (string) Str::uuid()];
+            DB::table('documents')->insert([...$own, 'id' => $id, 'storage' => 'local', 'encryption_key' => 'test', 'original_name' => 'x.pdf', 'mime_type' => 'application/pdf',
+                'size_bytes' => 5, 'sha256' => str_repeat('a', 64), 'client_reference' => (string) Str::uuid(), 'uploaded_by_user_id' => $this->admin->id]);
+            DB::table('document_events')->insert([...$own, 'document_id' => $id, 'event' => 'marked_ordinary', 'actor_user_id' => $by]);
+            DB::table('financial_transaction_documents')->insert([...$own, 'document_id' => $id, 'financial_transaction_id' => $transaction]);
+
+            return $id;
+        });
     }
 }

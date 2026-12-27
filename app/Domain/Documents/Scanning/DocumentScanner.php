@@ -43,10 +43,12 @@ class DocumentScanner
      */
     public function scanWaiting(int $seconds, bool $again = false): ?int
     {
+        // Quickly leaves out what has a result, because this looks at every document each time.
+        $open = $again ? 'true' : "not exists (select 1 from document_scans r where r.tenant_id = d.tenant_id and r.document_id = d.id and r.result <> 'failed')";
         $due = "state = 'waiting' or ".($again ? "state in ('failed', 'unscannable')"
             : "(state = 'failed' and tries.count < ".self::ATTEMPTS.' and tries.last < now() - '.self::PAUSES.')');
 
-        return $this->alone('waiting', fn () => $this->scan('waiting', $due, $seconds));
+        return $this->alone('waiting', fn () => $this->scan('waiting', "{$open} and ({$due})", $seconds));
     }
 
     /** Files of the last 30 days once more, because newer signatures may find what was missed. */
@@ -67,8 +69,13 @@ class DocumentScanner
         $tenants = $this->tenants();
         $queue = [...array_filter($tenants, fn (string $tenant) => $tenant > $last), ...array_filter($tenants, fn (string $tenant) => $tenant <= $last)];
 
+        $reached = [];
+
         while ($queue !== [] && now()->lt($until)) {
             $tenant = array_shift($queue);
+            // Before looking, also if there is nothing to do. Otherwise the next run would begin at the same place and get no further.
+            Cache::forever("documents.served_last.{$work}", $tenant);
+            $reached[$tenant] = true;
             $document = $this->next($tenant, $due, $seen[$tenant] ?? []);
 
             if ($document === null) {
@@ -83,8 +90,11 @@ class DocumentScanner
 
             $queue[] = $tenant;
             $seen[$tenant][] = $document->id;
-            Cache::forever("documents.served_last.{$work}", $tenant);
             $scanned += (int) $this->scanOne($document, $evidence);
+        }
+
+        if (count($reached) < count($tenants)) {
+            $this->warn('document_scanner.out_of_time', ['work' => $work]);
         }
 
         return $scanned;
@@ -221,7 +231,8 @@ class DocumentScanner
     private function within(string $tenant, Closure $callback): mixed
     {
         return $this->database()->transaction(function (Connection $database) use ($tenant, $callback) {
-            $database->select("select set_config('app.current_tenant_id', ?, true)", [$tenant]);
+            // Compiling these short queries takes longer than running them.
+            $database->select("select set_config('app.current_tenant_id', ?, true), set_config('jit', 'off', true)", [$tenant]);
 
             return $callback($database);
         });

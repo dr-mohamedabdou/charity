@@ -29,6 +29,9 @@ class FinancialDocumentController extends Controller
     /** Always a download, never a page of ours: a PDF can contain scripts. */
     public function download(Request $request, Document $document): Response|JsonResponse
     {
+        // Laravel adds it to every GET. It would be recorded as a download that sent nothing.
+        abort_if($request->isMethod('HEAD'), 405, headers: ['Allow' => 'GET']);
+
         try {
             $contents = $this->documents->download($request->user(), $document);
         } catch (DownloadRefused $e) {
@@ -77,16 +80,7 @@ class FinancialDocumentController extends Controller
             from documents d join document_states s on s.tenant_id = d.tenant_id and s.document_id = d.id
             SQL, [DocumentScanner::ATTEMPTS]);
 
-        // So that someone can look into it. The latest first.
-        $blocked = DB::select(<<<'SQL'
-            select d.id, l.financial_transaction_id, s.state, last.scanned_at,
-                exists (select 1 from document_scans c where c.tenant_id = d.tenant_id and c.document_id = d.id and c.result = 'clean') as was_clean
-            from documents d join document_states s on s.tenant_id = d.tenant_id and s.document_id = d.id
-            join financial_transaction_documents l on l.tenant_id = d.tenant_id and l.document_id = d.id
-            cross join lateral (select max(scanned_at) as scanned_at from document_scans a where a.tenant_id = d.tenant_id and a.document_id = d.id) last
-            where s.state in ('infected', 'unscannable', 'failed') order by last.scanned_at desc, d.id limit 50
-            SQL);
-
-        return [...(array) $states, 'blocked' => $blocked];
+        // So that someone can look into it.
+        return [...(array) $states, 'blocked' => $this->documents->blocked($request->user())];
     }
 }

@@ -36,6 +36,9 @@ class DocumentAccessTest extends FinanceTestCase
 
     private User $cashier;
 
+    /** @var list<string> */
+    private array $more = [];
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -215,15 +218,99 @@ class DocumentAccessTest extends FinanceTestCase
                 DB::statement("set local lock_timeout = '300ms'");
                 DB::table('document_events')->insert(['tenant_id' => $this->tenantA->id, 'document_id' => $id, 'event' => 'marked_ordinary', 'actor_user_id' => $this->manager->id]);
             }));
-            // At a stricter level PostgreSQL would not see what the other one saved.
             pg_query($other, 'rollback');
-            pg_query($other, 'begin isolation level repeatable read');
-            pg_query_params($other, "select set_config('app.current_tenant_id', $1, true)", [$this->tenantA->id]);
-            $this->assertFalse(@pg_query_params($other, $insert, [$this->tenantA->id, $id, 'marked_ordinary', $this->manager->id]));
-            $this->assertStringContainsString('READ COMMITTED', pg_last_error($other));
         } finally {
             pg_close(array_pop($this->connections));
         }
+    }
+
+    /** Both are right, so neither gets an error, and it is recorded once. */
+    public function test_two_people_decide_the_same_at_once(): void
+    {
+        $id = $this->upload(user: $this->cashier);
+        $other = $this->connect();
+        pg_query_params($other, 'insert into document_events (tenant_id, document_id, event, actor_user_id) values ($1, $2, $3, $4)', [$this->tenantA->id, $id, 'marked_ordinary', $this->manager->id]);
+        // The administrator, through the application.
+        $process = $this->startProcess('mark-ordinary', $id, '');
+        $this->waitUntilBlocked(1);
+        pg_query($other, 'commit');
+        $this->assertSame('done', $this->outcome($process));
+        $this->assertSame(['uploaded', 'marked_ordinary'], array_column($this->events($id), 0));
+    }
+
+    /** From before that was checked. Only the owner of the tables can bring it about now. */
+    public function test_an_old_mark_of_the_uploader_does_not_count(): void
+    {
+        $id = $this->upload();
+        $this->owner()->statement('ALTER TABLE document_events DISABLE TRIGGER document_events_check');
+        try {
+            $this->event($id, 'marked_ordinary', $this->admin);
+        } finally {
+            $this->owner()->statement('ALTER TABLE document_events ENABLE TRIGGER document_events_check');
+        }
+        $this->assertTrue($this->list($this->manager)[0]['is_sensitive']);
+        $this->mark($id, false, $this->manager)->assertOk()->assertJson(['is_sensitive' => false]);
+    }
+
+    public function test_asking_only_for_the_headers_is_no_download(): void
+    {
+        $id = $this->upload();
+        $this->scan($id);
+        $this->send($this->manager, 'HEAD', "/financial-documents/{$id}/download")->assertStatus(405)->assertHeader('Allow', 'GET');
+        $this->assertSame(['uploaded'], array_column($this->events($id), 0));
+    }
+
+    public function test_the_overview_names_only_documents_that_one_may_see(): void
+    {
+        [$first, $second, $third] = [$this->upload(), $this->upload(), $this->upload()];
+        $this->scan($second);
+        $this->scan($second, 'infected');
+        $this->scan($first, 'unscannable');
+        $this->scan($third);
+        $overview = fn (array $permissions, string $name) => $this->send($this->createUser($this->tenantA, "{$name}@a.test", ['financial_documents.manage_rules', ...$permissions], [], ['organization_wide_access' => true]),
+            'GET', '/financial-documents/scanning')->assertOk()->assertJson(['infected' => 1])->json('blocked');
+        // The latest first.
+        $this->assertSame([[$first, 'unscannable', false], [$second, 'infected', true]], array_map(fn ($document) => [$document['id'], $document['state'], $document['was_clean']], $overview([...self::VIEW, 'financial_accounts.oversee'], 'all')));
+        $this->assertSame([], $overview([], 'rules'));
+        $this->assertSame([], $overview(['financial_transactions.view', 'financial_accounts.oversee'], 'transactions'));
+        $this->assertSame([], $overview(['financial_documents.view', 'financial_accounts.oversee'], 'documents'));
+        // Without an assignment to the account.
+        $this->assertSame([], $overview(self::VIEW, 'unassigned'));
+
+        // Not endless.
+        $this->withDatabaseTenant($this->tenantA, function () {
+            foreach (range(0, 47) as $i) {
+                $transaction = $i % 10 === 0 ? $this->draft(null, $this->box, 5) : $transaction;
+                [$own, $id] = [['tenant_id' => $this->tenantA->id], (string) Str::uuid()];
+                DB::table('documents')->insert([...$own, 'id' => $id, 'storage' => 'local', 'encryption_key' => 'test', 'original_name' => 'x.pdf', 'mime_type' => 'application/pdf',
+                    'size_bytes' => 5, 'sha256' => str_repeat('a', 64), 'client_reference' => (string) Str::uuid(), 'uploaded_by_user_id' => $this->admin->id]);
+                DB::table('financial_transaction_documents')->insert([...$own, 'document_id' => $id, 'financial_transaction_id' => $transaction]);
+                $ids[] = $id;
+            }
+            $this->more = $ids;
+        });
+        array_map(fn (string $id) => $this->scan($id, 'unscannable'), $this->more);
+        $count = fn () => $this->send($this->admin, 'GET', '/financial-documents/scanning')->json('blocked');
+        $this->assertCount(50, $count());
+        $this->scan($third, 'infected');
+        $this->assertSame([50, $third], [count($count()), $count()[0]['id']]);
+    }
+
+    public function test_a_longer_list_needs_no_more_queries(): void
+    {
+        $queries = function () {
+            DB::flushQueryLog();
+            DB::enableQueryLog();
+            $this->list($this->manager);
+            DB::disableQueryLog();
+
+            return count(DB::getQueryLog());
+        };
+        $this->upload();
+        $one = $queries();
+        $this->upload();
+        $this->upload();
+        $this->assertSame($one, $queries());
     }
 
     public function test_without_a_record_nothing_is_sent(): void
@@ -295,19 +382,36 @@ class DocumentAccessTest extends FinanceTestCase
     public function test_the_migration_can_be_undone_only_without_documents(): void
     {
         $id = $this->upload();
-        $migration = require database_path('migrations/2027_01_06_000001_open_documents.php');
+        $migrations = array_map(fn ($name) => require database_path("migrations/{$name}.php"), ['2027_01_07_000001_strengthen_document_history', '2027_01_06_000001_open_documents']);
         $default = DB::getDefaultConnection();
         DB::setDefaultConnection('pgsql_owner');
         try {
-            $this->assertSqlState(self::CHECK, fn () => DB::transaction(fn () => $migration->down()));
+            $this->assertSqlState(self::CHECK, fn () => DB::transaction(fn () => $migrations[0]->down()));
+            // The one before refuses by itself as well.
+            $this->assertSqlState(self::CHECK, fn () => DB::transaction(fn () => $migrations[1]->down()));
             DB::statement('TRUNCATE tenants CASCADE');
             DB::beginTransaction();
-            $migration->down();
-            $migration->up();
+            $before = $this->protections();
+            $migrations[0]->down();
+            // What the one before had made.
+            $this->assertStringNotContainsString('begins with its one upload', $this->protections());
+            $this->assertStringContainsString('Only a clean document', $this->protections());
+            $migrations[1]->down();
+            $migrations[1]->up();
+            $migrations[0]->up();
+            $this->assertSame($before, $this->protections());
             DB::rollBack();
         } finally {
             DB::setDefaultConnection($default);
         }
+    }
+
+    private function protections(): string
+    {
+        return json_encode([DB::scalar("select prosrc from pg_proc where proname = 'check_document_event'"), DB::scalar("select pg_get_viewdef('document_sensitivity'::regclass)"),
+            DB::select("select tgname, pg_get_triggerdef(oid) from pg_trigger where tgrelid = 'document_events'::regclass and not tgisinternal order by 1"),
+            DB::select("select relname, reloptions::text, relacl::text from pg_class where relname in ('document_sensitivity', 'document_scans_useless_index') order by 1"),
+            DB::select("select conname from pg_constraint where conrelid = 'document_events'::regclass order by 1")]);
     }
 
     /** Someone assigned to the cashbox. */

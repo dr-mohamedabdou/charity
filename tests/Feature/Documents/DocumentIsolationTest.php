@@ -113,6 +113,44 @@ class DocumentIsolationTest extends FinanceTestCase
         $this->assertTrue($this->inA(fn () => DB::table('documents')->value('is_sensitive')));
     }
 
+    public function test_the_history_cannot_be_invented_or_seem_older(): void
+    {
+        $document = $this->a['document'];
+        $someone = $this->createUser($this->tenantA, 'someone@a.test')->id;
+        foreach (['scanned', 'accepted', 'opened'] as $unknown) {
+            $this->assertSqlState(self::CHECK, fn () => $this->event($document, ['event' => $unknown]));
+        }
+        // One upload, first of all, by the uploader.
+        $this->assertSqlState(self::CHECK, fn () => $this->event($document, ['event' => 'uploaded']));
+        $new = $this->upload();
+        $this->assertSqlState(self::CHECK, fn () => $this->event($new, ['event' => 'uploaded', 'actor_user_id' => $someone]));
+        $this->event($new, ['event' => 'uploaded']);
+
+        // A transaction that began before what others have saved meanwhile.
+        $other = $this->connect();
+        $this->event($document);
+        pg_query_params($other, 'insert into document_events (tenant_id, document_id, event, actor_user_id) values ($1, $2, $3, $4)', [$this->tenantA->id, $document, 'marked_ordinary', $someone]);
+        pg_query($other, 'commit');
+        $history = fn () => $this->inA(fn () => DB::table('document_events')->where('document_id', $document)->orderBy('created_at')->pluck('event')->all());
+        $this->assertSame(['uploaded', 'download_refused', 'marked_ordinary'], $history());
+
+        // Also if the clock of the server was set back.
+        $this->owner()->transaction(function ($owner) use ($document) {
+            $owner->select("select set_config('app.current_tenant_id', ?, true)", [$this->tenantA->id]);
+            $owner->update("update document_events set created_at = created_at + interval '1 hour' where document_id = ?", [$document]);
+        });
+        $this->event($document, ['event' => 'marked_sensitive']);
+        $this->event($document);
+        $this->assertSame(['uploaded', 'download_refused', 'marked_ordinary', 'marked_sensitive', 'download_refused'], $history());
+        $this->assertTrue($this->inA(fn () => DB::table('document_sensitivity')->where('document_id', $document)->value('is_sensitive')));
+
+        // At a stricter level PostgreSQL would not see a finding that was just saved.
+        pg_query($other, 'begin isolation level repeatable read');
+        pg_query_params($other, "select set_config('app.current_tenant_id', $1, true)", [$this->tenantA->id]);
+        $this->assertFalse(@pg_query_params($other, 'insert into document_events (tenant_id, document_id, event, actor_user_id) values ($1, $2, $3, $4)', [$this->tenantA->id, $document, 'download_refused', $someone]));
+        $this->assertStringContainsString('READ COMMITTED', pg_last_error($other));
+    }
+
     public function test_the_application_cannot_call_a_file_clean(): void
     {
         $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->inA(fn () => DB::table('document_scans')->insert($this->scanRow($this->a['document'], 'clean'))));
@@ -379,7 +417,7 @@ class DocumentIsolationTest extends FinanceTestCase
 
     private function event(string $document, array $values = []): void
     {
-        $this->inA(fn () => DB::table('document_events')->insert(['tenant_id' => $this->tenantA->id, 'document_id' => $document, 'event' => 'opened', 'actor_user_id' => $this->admin->id, ...$values]));
+        $this->inA(fn () => DB::table('document_events')->insert(['tenant_id' => $this->tenantA->id, 'document_id' => $document, 'event' => 'download_refused', 'actor_user_id' => $this->admin->id, ...$values]));
     }
 
     private function scan(string $document, string $result, array $values = []): void

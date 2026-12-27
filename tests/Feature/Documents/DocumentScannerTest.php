@@ -236,6 +236,21 @@ class DocumentScannerTest extends FinanceTestCase
         $this->assertSame('clean', $this->state($second, $this->tenantB));
     }
 
+    /** As with very many of them: each run has time to look at one organization only. */
+    public function test_looking_for_work_also_takes_turns(): void
+    {
+        $tenants = [$this->tenantA->id, $this->tenantB->id];
+        sort($tenants);
+        // The other one comes first, and has nothing to do.
+        $isA = $tenants[1] === $this->tenantA->id;
+        $id = $isA ? $this->upload('fine') : $this->uploadForB();
+        DB::connection('pgsql_scanner')->listen(fn ($query) => $query->connectionName === 'pgsql_scanner' && str_contains($query->sql, 'cross join lateral') ? $this->travel(1)->minutes() : null);
+        $this->artisan('documents:scan')->expectsOutputToContain('Scanned: 0');
+        $this->assertContains('document_scanner.out_of_time', $this->loggedEvents());
+        $this->artisan('documents:scan')->expectsOutputToContain('Scanned: 1');
+        $this->assertSame('clean', $this->state($id, $isA ? $this->tenantA : $this->tenantB));
+    }
+
     public function test_failed_attempts_are_repeated_with_pauses_and_then_given_up(): void
     {
         $id = $this->upload('silent');
@@ -372,14 +387,44 @@ class DocumentScannerTest extends FinanceTestCase
             $store->write($this->tenantA->id, $id = (string) Str::uuid(), 'x');
             touch($disk->path("{$this->tenantA->id}/{$id}"), time() - 90000);
         }
-        $this->artisan('documents:clean-up')->expectsOutputToContain('101 files')->assertFailed();
+        $this->artisan('documents:clean-up')->expectsOutputToContain('--leftovers=101')->assertFailed();
+        $this->artisan('documents:clean-up', ['--leftovers' => '100'])->expectsOutputToContain('101 files')->assertFailed();
         $this->assertCount(104, $this->files());
+        // Someone counted and compared them.
+        $this->artisan('documents:clean-up', ['--leftovers' => '101'])->expectsOutputToContain('Set aside: 101')->assertSuccessful();
+        $this->assertCount(3, $this->files());
+    }
+
+    public function test_leftovers_wait_a_month_however_old_they_are_and_not_for_each_other(): void
+    {
+        $this->artisan('documents:clean-up', ['--accept-database' => true]);
+        $store = app(DocumentStore::class);
+        $ids = array_map(fn () => (string) Str::uuid(), range(1, 3));
+        sort($ids);
+        $disk = Storage::disk(DocumentStore::DISK);
+        foreach ($ids as $id) {
+            $store->write($this->tenantA->id, $id, 'x');
+            touch($disk->path("{$this->tenantA->id}/{$id}"), time() - 60 * 86400);
+        }
+        $this->app->instance(DocumentStore::class, new class($ids[0]) extends DocumentStore
+        {
+            public function __construct(private readonly string $stuck) {}
+
+            public function setAside(string $tenantId, string $documentId): void
+            {
+                $documentId === $this->stuck ? throw new RuntimeException('It cannot be moved.') : parent::setAside($tenantId, $documentId);
+            }
+        });
+        $this->artisan('documents:clean-up')->expectsOutputToContain('Set aside: 2. Deleted after a month: 0.')->expectsOutputToContain('cannot move: 1')->assertFailed();
+        $this->assertSame([$ids[0]], $this->files());
+        $this->assertCount(2, $disk->allFiles(".set-aside/{$this->tenantA->id}"));
+        $this->assertCount(1, array_keys($this->loggedEvents(), 'document_file.not_set_aside'));
     }
 
     public function test_after_going_back_to_a_snapshot_newer_files_stay(): void
     {
-        [$scanned, $seen] = [$this->upload('fine'), $this->upload('fine')];
         $this->artisan('documents:clean-up', ['--accept-database' => true]);
+        [$scanned, $seen] = [$this->upload('fine'), $this->upload('fine')];
         // One was seen by the scanner, the other only by the nightly run.
         $this->withinScanner($this->tenantA, fn ($db) => $db->table('document_scans')->insert(['tenant_id' => $this->tenantA->id, 'document_id' => $seen, 'result' => 'unscannable']));
         $this->artisan('documents:scan')->expectsOutputToContain('Scanned: 1');
@@ -395,9 +440,12 @@ class DocumentScannerTest extends FinanceTestCase
         $this->artisan('documents:clean-up')->expectsOutputToContain('2 files had a record before')->assertFailed();
         $this->assertCount(2, $this->files());
 
-        // Only after someone confirmed it.
+        // Only after someone confirmed it, also for those that become old enough later.
+        touch($path($seen));
         $this->artisan('documents:clean-up', ['--accept-database' => true]);
-        $this->artisan('documents:clean-up')->expectsOutputToContain('Set aside: 2')->assertSuccessful();
+        $this->artisan('documents:clean-up')->expectsOutputToContain('Set aside: 1')->assertSuccessful();
+        touch($path($seen), time() - 90000);
+        $this->artisan('documents:clean-up')->expectsOutputToContain('Set aside: 1')->assertSuccessful();
     }
 
     private function upload(string $contents): string

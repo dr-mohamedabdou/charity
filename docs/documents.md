@@ -68,10 +68,12 @@ A PDF may still contain scripts, links or other files. So it is only offered for
 Before trusting it, each run that has work gives ClamAV three harmless files: the EICAR test file, an encrypted PDF, and one that unpacks to 30 MB. **This
 shows that it runs with the right settings, not that it finds every virus.** No scanner does.
 
-Organizations take turns, one file each, also from one run to the next.
+Organizations take turns, one file each, also from one run to the next. If the time was not enough to look at every organization, the next run goes on with the
+others, and the security log says `document_scanner.out_of_time`. If that is there often, raise `--seconds` in the service.
 
 `GET /financial-documents/scanning` shows people with `financial_documents.manage_rules` and access to the whole organization how many files wait, whether one has
-waited for more than 15 minutes, how many were given up, and how many were infected; and the last 50 that are blocked, with their transactions. The security log says `document_scanner.unavailable` at most
+waited for more than 15 minutes, how many were given up, and how many were infected; and the last 50 that are blocked, with their transactions. Only the
+numbers cover the whole organization: a document is named only to people who may see the documents of its transaction. The security log says `document_scanner.unavailable` at most
 every 15 minutes, only while files wait; `document_scanner.crashed` for anything unexpected; and `financial_document.contents_not_deleted` if an infected file
 could not be deleted. **Nobody gets a message**: there is no mail or notification in this system yet.
 
@@ -88,10 +90,10 @@ One account must open the transaction with all permissions: they are not added u
 
 - **The list** shows all documents of a transaction, also those that this person cannot open: `state`, `can_download`, `is_sensitive`, and `is_added_after_closing` if the
   day of the transaction was already closed when the document came. Without `view_sensitive`, names of files are left out, and a download is called `document-….pdf`.
-- **A download** is decrypted, and compared with the checksum of the upload, each time. It leaves only after its record is saved for good; if that fails, nothing is sent. It
+- **A download** is decrypted, and compared with the checksum of the upload, each time. It leaves only after its record is saved for good; if that fails, nothing is sent. `HEAD` is refused, because nothing would be sent. It
   is never shown as a page, nor kept by the browser or a shared cache. There are no links that work without signing in. At most 60 attempts a minute for each person.
 - **A copy that someone downloaded is outside our control.** The record says that a file was sent, not that it arrived or was read.
-- **Refused downloads** are recorded too, except if the document belongs to another organization: there it does not exist. A file that is missing or damaged gives an error, and
+- **Refused downloads** are recorded too, except beyond the 60 a minute, and if the document belongs to another organization: there it does not exist. A file that is missing or damaged gives an error, and
   `financial_document.unreadable` in the security log.
 - **Sensitive** is every new document, even for its uploader. Someone else with `view_sensitive` can mark it as ordinary, but never for assistance or
   money that came back from it. Anyone with `view_sensitive` can mark it as sensitive again. `document_sensitivity` shows what counts; new code must take it from there, not from the column
@@ -111,7 +113,9 @@ After going back to a backup, files uploaded since then look just like that. So 
 - until someone confirms, with `--accept-database`, that the files belong to the present database, and again whenever the database is another one;
 - if a file without a record had one before. After a snapshot of the disk or server is restored, the database looks like the same one, so each file is marked, by the
   permissions `0400`, once the scanner or this command has seen its record. `--accept-database` removes the mark from files without a record, which are then leftovers;
-- if more than 100 files have no record.
+- if more than 100 files have no record. Compare them with the records first. If they are leftovers, confirm their number, for example `--leftovers=140`.
+
+A file that this user cannot move is named in the security log as `document_file.not_set_aside`. The others are set aside all the same, but the command ends with an error.
 
 A file uploaded just before the snapshot was restored, and seen by neither, is set aside like a leftover. Moving it back within 30 days saves it.
 
@@ -130,10 +134,14 @@ deleted by the application, and times are set by PostgreSQL.
 | At most ten for a transaction, also at the same moment | Trigger with a lock |
 | New documents are sensitive | Default that the application cannot choose |
 | Only a clean document has a record of a download | Trigger. The application sends a file only after that record is saved |
-| Nobody marks their own document as ordinary, and nobody one for assistance | Trigger |
+| Nobody marks their own document as ordinary, and nobody one for assistance | Trigger, which needs the link to the transaction first; and the view ignores older marks that break this |
+| A history has only known events, begins with one upload by the uploader, and each entry is later than the last | Constraint, and trigger with a lock |
 | Which mark counts, also of two at the same moment | Trigger with a lock, and one view |
 | Posted transactions stay as they are | Nothing is added to `financial_transactions` |
 | No rollback once there is a document | The migration's `down()` |
+
+**Whom an entry names is not checked**, except for the upload and for marks: direct SQL as the application's role could record a download by somebody else. New events must be added
+to the constraint `document_events_known_check`.
 
 `charity_scanner` protects against mistakes in the application and against SQL injection. It does **not** protect against someone who controls the server and
 reads both passwords.
@@ -175,6 +183,7 @@ If the role has another name, set `DB_SCANNER_USERNAME` where migrations are run
 **2. Migrate and seed the permissions**, as in the [instructions for finance](finance.md#milestone-6-deployment-instructions). `2027_01_04_000001_create_document_tables`
 changes no existing table. `2027_01_05_000001_let_the_scanner_find_tenants` adds only a function,
 and `2027_01_06_000001_open_documents` a view and two triggers. The code of 6D.3 needs it: with the older database, uploads and lists fail.
+`2027_01_07_000001_strengthen_document_history` replaces that view and one trigger function, and adds a constraint and an index.
 
 **3. Verify.** The query returns 4 rows, all `t`:
 

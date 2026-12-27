@@ -10,6 +10,7 @@ use App\Domain\Finance\Models\FinancialAccount;
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Finance\Services\TransactionService;
 use App\Domain\Identity\Models\User;
+use App\Domain\Identity\Services\AccessControl;
 use App\Domain\Identity\Services\SecurityLog;
 use App\Domain\SocialAssessment\Services\ChecksInput;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -32,19 +33,26 @@ class DocumentAccess
 
     private const CHECK_VIOLATION = '23514';
 
-    public function __construct(private readonly DocumentStore $store, private readonly SecurityLog $securityLog) {}
+    public function __construct(
+        private readonly DocumentStore $store,
+        private readonly SecurityLog $securityLog,
+        private readonly AccessControl $access,
+    ) {}
 
     /** All documents of a transaction, also those that this user cannot open. */
     public function list(User $actor, FinancialTransaction $transaction): array
     {
-        $this->ensureAllowed($this->reaches($actor, $transaction));
+        $rights = $this->rights($actor, $transaction);
+        $this->ensureAllowed($rights['ordinary']);
 
-        return $this->described($transaction)->get()->map(fn (Document $document) => $this->present($actor, $document))->all();
+        return $this->described($transaction)->get()->map(fn (Document $document) => $this->present($rights, $document))->all();
     }
 
     public function describe(User $actor, Document $document): array
     {
-        return $this->present($actor, $this->described($this->transactionOf($document))->findOrFail($document->id));
+        $transaction = $this->transactionOf($document);
+
+        return $this->present($this->rights($actor, $transaction), $this->described($transaction)->findOrFail($document->id));
     }
 
     /**
@@ -87,7 +95,7 @@ class DocumentAccess
     /** Without the right to see names, one that says nothing. */
     public function fileName(User $actor, Document $document): string
     {
-        return $this->seesNames($actor, $document) ? $document->original_name : $this->plainName($document);
+        return $this->rights($actor, $this->transactionOf($document))['sensitive'] ? $document->original_name : $this->plainName($document);
     }
 
     public function plainName(Document $document): string
@@ -99,7 +107,7 @@ class DocumentAccess
     public function markSensitive(User $actor, Document $document, array $attributes): void
     {
         $transaction = $this->transactionOf($document);
-        $this->ensureAllowed($this->reaches($actor, $transaction, self::VIEW_SENSITIVE));
+        $this->ensureAllowed($this->rights($actor, $transaction)['sensitive']);
         $data = Validator::make($attributes, ['is_sensitive' => ['required', 'boolean']])->validate();
         $isSensitive = filter_var($data['is_sensitive'], FILTER_VALIDATE_BOOLEAN);
 
@@ -109,7 +117,7 @@ class DocumentAccess
         }
 
         // The same lock as in PostgreSQL. Two people who decide the same are both right.
-        DB::select('select pg_advisory_xact_lock(hashtextextended(?, 0))', ["document_sensitivity:{$document->id}"]);
+        DB::select('select pg_advisory_xact_lock(hashtextextended(?, 0))', ["document_events:{$document->id}"]);
 
         if ($this->isSensitive($document) !== $isSensitive) {
             $event = $isSensitive ? 'marked_sensitive' : 'marked_ordinary';
@@ -130,22 +138,42 @@ class DocumentAccess
             ->select('at', 'event', 'actor_user_id', 'result', 'finding')->orderByDesc('at')->orderBy('id')->paginate(50);
     }
 
+    /** The latest that nobody can open, of those transactions whose documents this user may see. */
+    public function blocked(User $actor): array
+    {
+        if (! $this->access->hasPermission($actor, TransactionService::VIEW) || ! $this->access->hasPermission($actor, self::VIEW)) {
+            return [];
+        }
+
+        $accounts = $this->access->limitToBranches(FinancialAccount::query(), $actor)->openTo($actor, TransactionService::VIEW, $this->access);
+        $transactions = FinancialTransaction::touching($accounts)->select('id')->toBase();
+
+        return DB::table('document_states as s')
+            ->join('financial_transaction_documents as l', fn ($join) => $join->on('l.document_id', 's.document_id')->on('l.tenant_id', 's.tenant_id'))
+            ->whereIn('s.state', ['infected', 'unscannable', 'failed'])->whereIn('l.financial_transaction_id', $transactions)
+            ->select('s.document_id as id', 'l.financial_transaction_id', 's.state')
+            ->selectRaw("(select max(scanned_at) from document_scans a where a.tenant_id = s.tenant_id and a.document_id = s.document_id) as scanned_at,
+                exists (select 1 from document_scans c where c.tenant_id = s.tenant_id and c.document_id = s.document_id and c.result = 'clean') as was_clean")
+            ->orderByDesc('scanned_at')->orderBy('id')->limit(50)->get()->all();
+    }
+
     /** By permission, branch and account. Says nothing about the scan. */
     private function mayOpen(User $actor, Document $document): bool
     {
-        return $this->reaches($actor, $this->transactionOf($document), ...($this->isSensitive($document) ? [self::VIEW_SENSITIVE] : []));
+        return $this->rights($actor, $this->transactionOf($document))[$this->isSensitive($document) ? 'sensitive' : 'ordinary'];
     }
 
-    /** Whether one account of the transaction opens it to this user, with all permissions there. */
-    private function reaches(User $actor, FinancialTransaction $transaction, string ...$more): bool
+    /**
+     * Which of its documents this user may open. One account of the transaction must allow it, with all permissions there.
+     *
+     * @return array{ordinary: bool, sensitive: bool}
+     */
+    private function rights(User $actor, FinancialTransaction $transaction): array
     {
-        return $transaction->accounts()->get()->contains(fn (FinancialAccount $account) => collect([TransactionService::VIEW, self::VIEW, ...$more])
-            ->every(fn (string $permission) => Gate::forUser($actor)->allows($permission, $account)));
-    }
+        $allows = fn (string $permission) => fn (FinancialAccount $account) => Gate::forUser($actor)->allows($permission, $account);
+        $accounts = $transaction->accounts()->get()->filter($allows(TransactionService::VIEW))->filter($allows(self::VIEW));
 
-    private function seesNames(User $actor, Document $document): bool
-    {
-        return $this->reaches($actor, $this->transactionOf($document), self::VIEW_SENSITIVE);
+        return ['ordinary' => $accounts->isNotEmpty(), 'sensitive' => $accounts->contains($allows(self::VIEW_SENSITIVE))];
     }
 
     private function isSensitive(Document $document): bool
@@ -194,14 +222,12 @@ class DocumentAccess
             ->orderBy('documents.created_at')->orderBy('documents.id');
     }
 
-    private function present(User $actor, Document $document): array
+    private function present(array $rights, Document $document): array
     {
-        $seesNames = $this->seesNames($actor, $document);
-
         return [
             ...$document->toArray(),
-            ...($seesNames ? ['original_name' => $document->original_name] : []),
-            'can_download' => $document->state === 'clean' && $this->mayOpen($actor, $document),
+            ...($rights['sensitive'] ? ['original_name' => $document->original_name] : []),
+            'can_download' => $document->state === 'clean' && $rights[$document->is_sensitive ? 'sensitive' : 'ordinary'],
         ];
     }
 

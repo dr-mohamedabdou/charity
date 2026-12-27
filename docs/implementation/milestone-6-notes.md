@@ -98,4 +98,6 @@ were built last.
 - Downloads are sent in one piece, not streamed: a stream would begin before the record of the download is committed. Files have at most 10 MB.
 - Whether a document is sensitive is worked out from its history, not changed in the document, so that it stays certain who decided it.
 - The uploader cannot mark their own document as ordinary, as the design says; PostgreSQL enforces it, like the rule for assistance.
+- Entries in a document's history are saved one after the other, with a lock until the commit, so that none can appear before one that others have seen already.
+- Addresses differ slightly from the design: `/download` instead of `/file`, and `POST` instead of `PATCH` for sensitivity.
 - The tables for acceptance and rules wait for 6D.4. Until then they would be open to writing without what protects them.

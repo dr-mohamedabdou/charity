@@ -16,7 +16,7 @@ class DocumentsServiceProvider extends ServiceProvider
         // Each attempt, also a refused one. DocumentService limits what an organization saves.
         RateLimiter::for('documents', fn (Request $request) => Limit::perMinute(30)->by("documents|{$request->user()->id}"));
 
-        // Enough for work, and slow for taking everything along. Each attempt also leaves a line in the history.
+        // Enough for work, and slow for taking everything along. Attempts up to the limit also leave a line in the history.
         RateLimiter::for('document-downloads', fn (Request $request) => Limit::perMinute(60)->by("document-downloads|{$request->user()->id}"));
 
         if ($this->app->runningInConsole()) {
