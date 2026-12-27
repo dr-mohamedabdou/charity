@@ -40,11 +40,12 @@ and access to one of the transaction's accounts. Drafts and posted transactions 
 | Refused | How it is noticed |
 |---|---|
 | Everything but PDF, JPEG and PNG | The first bytes |
-| Incomplete and damaged images | The parts of the file are followed to its end; PNG also has checksums |
+| Incomplete and damaged images | The parts of the file are followed to its end; PNG also has checksums. A photo without its end mark is refused even if some programs show it |
 | Images over 100 million pixels | The size in the header. Nothing is unpacked |
 | Incomplete PDFs | The end is missing. **Damage in the middle is not noticed** |
 | PDFs with a password or restrictions | They have an entry `/Encrypt` |
-| More than 10 MB, ten for a transaction, 30 a minute for a person, 600 an hour for an organization | Before anything is saved |
+| More than 10 MB, or more than ten for a transaction | Before anything is saved |
+| More than 30 attempts a minute by a person, or 600 saved an hour by an organization | Refused attempts do not count for the organization |
 | Everything, once the disk is 85% full | `DOCUMENTS_MAX_DISK_USAGE` |
 
 A PDF may still contain scripts, links or other files. Phase 6D.3 must therefore only offer it for download, never show it inside the application's pages.
@@ -58,24 +59,34 @@ A PDF may still contain scripts, links or other files. Phase 6D.3 must therefore
 | Nothing found | `clean` |
 | Something found | `infected`. The file is deleted at once; the record stays, with what was found |
 | Something found **later**, in a file that was clean before | `infected`, so blocked. The encrypted file **is kept**: it may be evidence, and the finding may be wrong |
-| Encrypted, or beyond a limit of ClamAV | `unscannable`. The file is deleted after 7 days if it never was clean |
-| No answer about this file, or the file cannot be read | `failed`. Four more attempts within a day, then only with `--again` |
+| Encrypted, or beyond a limit of ClamAV | `unscannable`. The nightly run and `--again` try it once more. The file is deleted after 7 days if it never was clean |
+| No answer about this file, not enough time, or the file cannot be read | `failed`. Four more attempts within a day, then only with `--again` |
+| The key is missing or wrong | Nothing is recorded, and files keep waiting |
 | ClamAV is off, its signatures are missing or almost 3 days old, or its settings hide something | Nothing is recorded, and files keep waiting |
 
 Before trusting it, each run that has work gives ClamAV three harmless files: the EICAR test file, an encrypted PDF, and one that unpacks to 30 MB. **This
 shows that it runs with the right settings, not that it finds every virus.** No scanner does.
 
+Organizations take turns, one file each, also from one run to the next.
+
 `GET /financial-documents/scanning` shows people with `financial_documents.manage_rules` and access to the whole organization how many files wait, whether one has
 waited for more than 15 minutes, how many were given up, and how many were infected. The security log says `document_scanner.unavailable` at most
-every 15 minutes, only while files wait. **Nobody gets a message**: there is no mail or notification in this system yet.
+every 15 minutes, only while files wait; `document_scanner.crashed` for anything unexpected; and `financial_document.contents_not_deleted` if an infected file
+could not be deleted. **Nobody gets a message**: there is no mail or notification in this system yet.
 
 ## Leftover files
 
 If an upload fails between saving the file and its record, the file is removed; if the server stops just then, it stays. `php artisan documents:clean-up`
-deletes files that are more than a day old and have no record.
+moves files that are more than a day old and have no record to `.set-aside` in the same folder, and deletes them 30 days later.
 
-After going back to a backup, files uploaded since then look just like that. So the command does nothing until someone confirms, with
-`--accept-database`, that the files belong to the present database, and again whenever the database is another one. It also stops if more than 100 files have no record.
+After going back to a backup, files uploaded since then look just like that. So the command changes nothing
+
+- until someone confirms, with `--accept-database`, that the files belong to the present database, and again whenever the database is another one;
+- if a file without a record had one before. After a snapshot of the disk or server is restored, the database looks like the same one, so each file is marked, by the
+  permissions `0400`, once the scanner or this command has seen its record. `--accept-database` removes the mark from files without a record, which are then leftovers;
+- if more than 100 files have no record.
+
+A file uploaded just before the snapshot was restored, and seen by neither, is set aside like a leftover. Moving it back within 30 days saves it.
 
 ## Enforced by PostgreSQL
 
@@ -116,6 +127,7 @@ echo "DOCUMENTS_KEY=2027a:$(openssl rand -base64 32)"
   check that it is the same.
 - To change it, move the old one to `DOCUMENTS_PREVIOUS_KEYS`, separated by commas. It is needed as long as any file uses it.
 - Do not use `APP_KEY`.
+- Never give another key an old name. The files `.key-…` in the folder hold a fingerprint of each key, not the key, and a wrong one is refused.
 
 ## Installing this version
 
@@ -166,7 +178,16 @@ MaxFileSize 25M
 MaxScanSize 100M
 ```
 
-There must be no line `TCPSocket`: anyone who reaches the port could use or stop the scanner. Then `systemctl restart clamav-daemon`. `freshclam` must be able to
+ClamAV writes each file unencrypted to `/tmp` while it scans, and leaves it there if it crashes. Give it a `/tmp` of its own that exists only in memory and only while it
+runs, in `/etc/systemd/system/clamav-daemon.service.d/charity.conf`:
+
+```ini
+[Service]
+TemporaryFileSystem=/tmp:size=512M,mode=1777
+```
+
+There must be no line `TCPSocket`: anyone who reaches the port could use or stop the scanner. Then `systemctl daemon-reload` and `systemctl restart clamav-daemon`; it starts
+only once `freshclam` has loaded the signatures. `freshclam` must be able to
 reach `database.clamav.net` every day. The server's clock should use UTC; otherwise the age of the signatures is wrong by the difference.
 
 **7. The scanner's password** goes into `/etc/charity/scanner.env`, owned by root with mode 600, **not** into `.env`:
@@ -224,13 +245,17 @@ systemd-run --pipe --wait -p User=www-data -p WorkingDirectory=/srv/charity -p E
 systemctl daemon-reload && systemctl enable --now charity-documents-scan.timer charity-documents-recent.timer charity-documents-clean-up.timer
 ```
 
+The first of these also checks the scanner's login to the database, the folder and the keys.
+
+The scanner needs a direct connection to PostgreSQL, or a pooler that keeps one for the whole session. With PgBouncer's `transaction` mode, two runs could scan at the same time.
+
 Keep the password only on the server that scans. Someone who can run programs as `www-data` there can still read it from the running command, so it stops
 mistakes and SQL injection, not an intruder on that server.
 
 ## After going back to a backup
 
 [That guide](assistance.md#going-back-to-a-backup) does not cover files yet, and must be extended in 6D.5, **before** anyone uploads real documents. Stop the three
-timers before restoring. Do not use `--accept-database` afterwards until the files were compared with the records: what is deleted then is gone.
+timers before restoring. Do not use `--accept-database` afterwards until the files were compared with the records: files without one are deleted 30 days later.
 
 ## Tests
 

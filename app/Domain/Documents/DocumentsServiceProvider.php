@@ -13,11 +13,8 @@ class DocumentsServiceProvider extends ServiceProvider
 {
     public function boot(): void
     {
-        // So that neither a person nor an organization can fill the disk or the scanner's queue.
-        RateLimiter::for('documents', fn (Request $request) => [
-            Limit::perMinute(30)->by("documents|{$request->user()->id}"),
-            Limit::perHour(600)->by("documents-tenant|{$request->user()->tenant_id}"),
-        ]);
+        // Each attempt, also a refused one. DocumentService limits what an organization saves.
+        RateLimiter::for('documents', fn (Request $request) => Limit::perMinute(30)->by("documents|{$request->user()->id}"));
 
         if ($this->app->runningInConsole()) {
             $this->commands([ScanDocuments::class, CleanUpDocuments::class]);

@@ -16,11 +16,12 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Tests\Feature\Finance\FinanceTestCase;
+use Tests\Feature\RunsConcurrently;
 
 /** Through the real route. */
 class DocumentUploadTest extends FinanceTestCase
 {
-    use InventedFiles;
+    use InventedFiles, RunsConcurrently;
 
     private FinancialAccount $box;
 
@@ -111,6 +112,24 @@ class DocumentUploadTest extends FinanceTestCase
         $this->assertSame([[], []], [$this->files(), $this->rows('documents')]);
     }
 
+    public function test_a_draft_cannot_be_cancelled_during_an_upload(): void
+    {
+        // Another session is cancelling it, and has not finished yet.
+        $other = $this->connect();
+        pg_query_params($other, 'update financial_transactions set version = version + 1 where id = $1', [$this->transaction]) ?: $this->fail(pg_last_error($other));
+        try {
+            $this->assertSqlState('55P03', fn () => $this->asTenant($this->tenantA, function () {
+                DB::statement("set local lock_timeout = '200ms'");
+                app(DocumentService::class)->upload($this->admin, FinancialTransaction::findOrFail($this->transaction), [
+                    'file' => UploadedFile::fake()->createWithContent('x.pdf', $this->pdf()), 'client_reference' => (string) Str::uuid(),
+                ]);
+            }));
+        } finally {
+            pg_close(array_pop($this->connections));
+        }
+        $this->assertSame([], $this->files());
+    }
+
     public function test_names_cannot_become_paths_or_mislead(): void
     {
         $names = ['../../x.pdf' => 'x.pdf', "a\u{202E}gpj.pdf" => 'agpj.pdf', "a\nb\0.pdf" => 'ab.pdf', 'إيصال الكهرباء.pdf' => 'إيصال الكهرباء.pdf', '<b>.pdf' => '<b>.pdf'];
@@ -151,10 +170,20 @@ class DocumentUploadTest extends FinanceTestCase
 
     public function test_uploads_are_limited_for_each_person_and_organization(): void
     {
-        $limits = RateLimiter::limiter('documents')(tap(request(), fn ($request) => $request->setUserResolver(fn () => $this->admin)));
-        $this->assertSame([[30, 60], [600, 3600]], array_map(fn ($limit) => [$limit->maxAttempts, $limit->decaySeconds], $limits));
-        $this->assertStringContainsString($this->admin->id, $limits[0]->key);
-        $this->assertStringContainsString($this->tenantA->id, $limits[1]->key);
+        // Refused ones do not use up what the organization may save, or anyone could stop the others.
+        $outsider = $this->createUser($this->tenantA, 'outsider@a.test');
+        $this->upload(user: $outsider)->assertForbidden();
+        $this->upload('wrong')->assertUnprocessable();
+        $limit = "documents-saved|{$this->tenantA->id}";
+        $this->assertSame(0, RateLimiter::attempts($limit));
+        $this->upload()->assertCreated();
+        $this->assertSame([1, true], [RateLimiter::attempts($limit), RateLimiter::availableIn($limit) > 3500]);
+        RateLimiter::increment($limit, 3600, 598);
+        $this->upload()->assertCreated();
+        $this->upload()->assertTooManyRequests()->assertHeader('Retry-After');
+        $this->upload(user: $outsider)->assertForbidden();
+        RateLimiter::clear($limit);
+        $this->travel(61)->seconds();
 
         for ($i = 0; $i < 30; $i++) {
             $this->upload('wrong')->assertUnprocessable();
@@ -190,7 +219,7 @@ class DocumentUploadTest extends FinanceTestCase
     /** @return list<string> */
     private function files(): array
     {
-        return Storage::disk(DocumentStore::DISK)->allFiles();
+        return array_values(array_filter(Storage::disk(DocumentStore::DISK)->allFiles(), fn ($path) => ! str_starts_with($path, '.')));
     }
 
     private function rows(string $table): array

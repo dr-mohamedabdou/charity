@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Documents;
 
+use App\Domain\Documents\DocumentKeyUnavailable;
 use App\Domain\Documents\DocumentStore;
 use App\Domain\Documents\DocumentUnreadable;
 use Closure;
@@ -10,6 +11,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use RuntimeException;
 use Tests\TestCase;
+use Throwable;
 
 /** The encrypted files themselves. All contents are invented. */
 class DocumentStoreTest extends TestCase
@@ -93,11 +95,78 @@ class DocumentStoreTest extends TestCase
         $this->assertSame(self::CONTENTS, $this->read());
         $this->assertSame('second', $this->store()->write($this->tenant, (string) Str::uuid(), 'x')['encryption_key']);
 
-        // Under the same name, a wrong key does not help.
+        // A missing or wrong key is told apart from a damaged file.
         config(['documents.previous_keys' => $this->key('first')]);
-        $this->assertUnreadable();
+        $this->assertFails(DocumentKeyUnavailable::class, fn () => $this->read());
+        $this->assertFails(DocumentKeyUnavailable::class, fn () => $this->store()->ensureUsable());
         config(['documents.previous_keys' => '']);
-        $this->assertUnreadable();
+        $this->assertFails(DocumentKeyUnavailable::class, fn () => $this->read());
+        $this->store()->ensureUsable();
+    }
+
+    public function test_the_name_of_a_key_is_not_used_for_another_one(): void
+    {
+        $key = config('documents.key');
+        $this->store()->write($this->tenant, $this->id, self::CONTENTS);
+        config(['documents.key' => $this->key('first')]);
+        $this->assertStringContainsString('new name', $this->assertFails(DocumentKeyUnavailable::class, fn () => $this->store()->write($this->tenant, (string) Str::uuid(), 'x')));
+        config(['documents.key' => $key]);
+        $this->assertSame(self::CONTENTS, $this->read());
+
+        // What is kept for that does not contain the key.
+        $kept = Storage::disk('documents')->get('.key-first');
+        $this->assertStringNotContainsString(Str::after($key, ':'), $kept);
+        $this->assertStringNotContainsString(bin2hex(base64_decode(Str::after($key, ':'))), $kept);
+        $this->assertSame(['.key-first', "{$this->tenant}/{$this->id}"], Storage::disk('documents')->allFiles());
+    }
+
+    public function test_a_full_disk_leaves_no_part_of_a_file(): void
+    {
+        $this->store()->write($this->tenant, $this->id, 'x');
+        // As with a full disk, only part of it can be written.
+        $handler = pcntl_signal_get_handler(SIGXFSZ);
+        pcntl_signal(SIGXFSZ, SIG_IGN);
+        posix_setrlimit(POSIX_RLIMIT_FSIZE, 20000, -1);
+        try {
+            $this->assertFails(RuntimeException::class, fn () => $this->store()->write($this->tenant, (string) Str::uuid(), str_repeat('x', 100000)));
+        } finally {
+            posix_setrlimit(POSIX_RLIMIT_FSIZE, -1, -1);
+            pcntl_signal(SIGXFSZ, $handler);
+        }
+        $this->assertSame([$this->id], array_map(basename(...), Storage::disk('documents')->allFiles($this->tenant)));
+    }
+
+    public function test_a_file_that_cannot_be_opened_is_unreadable_and_no_crash(): void
+    {
+        $this->store()->write($this->tenant, $this->id, self::CONTENTS);
+        Storage::disk('documents')->delete('.key-first');
+        // Permissions would not stop root, but a limit does. Loaded before, because classes are files, too.
+        class_exists(DocumentUnreadable::class);
+        $store = $this->store();
+        $limit = posix_getrlimit(POSIX_RLIMIT_NOFILE);
+        $hard = $limit[1] === 'unlimited' ? -1 : (int) $limit[1];
+        $this->assertTrue(posix_setrlimit(POSIX_RLIMIT_NOFILE, 0, $hard));
+        try {
+            $store->read($this->tenant, $this->id, 'first', hash('sha256', self::CONTENTS));
+            $result = null;
+        } catch (Throwable $e) {
+            $result = $e::class;
+        } finally {
+            posix_setrlimit(POSIX_RLIMIT_NOFILE, (int) $limit[0], $hard);
+        }
+        $this->assertSame(DocumentUnreadable::class, $result);
+    }
+
+    public function test_a_folder_that_cannot_be_used_is_noticed(): void
+    {
+        $this->store()->ensureUsable();
+        config(['documents.key' => '']);
+        $this->assertFails(RuntimeException::class, fn () => $this->store()->ensureUsable());
+        config(['documents.key' => $this->key('first')]);
+        // As if the disk was not mounted. It is not created by looking.
+        rmdir(Storage::disk('documents')->path(''));
+        $this->assertFails(RuntimeException::class, fn () => $this->store()->ensureUsable());
+        $this->assertDirectoryDoesNotExist(Storage::disk('documents')->path(''));
     }
 
     public function test_nothing_is_written_without_a_proper_key(): void

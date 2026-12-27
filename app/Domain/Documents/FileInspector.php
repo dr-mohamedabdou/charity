@@ -107,7 +107,8 @@ class FileInspector
 
             // The sizes are in these, except three numbers that mean something else.
             if ($marker >= 0xC0 && $marker <= 0xCF && ! in_array($marker, [0xC4, 0xC8, 0xCC], true)) {
-                if ($part < 8) {
+                // Two sizes: programs could disagree about which one counts.
+                if ($part < 8 || $size !== null) {
                     return null;
                 }
 
@@ -131,7 +132,7 @@ class FileInspector
         return null;
     }
 
-    /** Every part has a checksum, and nothing may follow the last. @return array{int, int}|null */
+    /** Every part has a checksum. Some programs leave something after the last. @return array{int, int}|null */
     private function pngSize(string $bytes): ?array
     {
         $size = null;
@@ -156,7 +157,7 @@ class FileInspector
             $at += 12 + $part;
 
             if ($type === 'IEND') {
-                return $hasData && $at === $length ? $size : null;
+                return $hasData ? $size : null;
             }
         }
 

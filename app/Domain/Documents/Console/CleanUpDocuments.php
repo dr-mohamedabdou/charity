@@ -8,10 +8,10 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Deletes files of uploads that failed before their record was saved.
+ * Sets aside files of uploads that failed before their record was saved, and deletes them a month later.
  *
- * After going back to a backup, files uploaded since then look the same. So this remembers the database that the
- * files belong to, and stops if it is another one.
+ * After going back to a backup, files uploaded since then look the same. So this stops if the database is not the one
+ * that the files belong to, or if a file had a record before, which only an older copy of the same database explains.
  */
 class CleanUpDocuments extends Command
 {
@@ -21,15 +21,19 @@ class CleanUpDocuments extends Command
     protected $signature = 'documents:clean-up
         {--accept-database : Confirm that the files belong to the present database (once, and after comparing them after a restore)}';
 
-    protected $description = 'Delete files left by failed uploads (needs the scanner\'s database connection)';
+    protected $description = 'Remove files left by failed uploads (needs the scanner\'s database connection)';
 
     public function handle(DocumentStore $store): int
     {
         $database = DB::connection('pgsql_scanner')->scalar("select concat_ws('/', (select system_identifier from pg_control_system()),
             (select timeline_id from pg_control_checkpoint()), (select oid from pg_database where datname = current_database()))");
 
+        $files = $store->filesOlderThan(now()->subDay()->getTimestamp());
+
         if ($this->option('accept-database')) {
             $store->rememberDatabase($database);
+            // From now on, those without a record are leftovers.
+            array_map(fn (array $file) => $store->markRecorded(...[...$file, $this->hasRecord(...$file)]), $files);
             $this->info('The files belong to this database. Nothing was deleted.');
 
             return self::SUCCESS;
@@ -41,7 +45,14 @@ class CleanUpDocuments extends Command
             return self::FAILURE;
         }
 
-        $left = array_values(array_filter($store->filesOlderThan(now()->subDay()->getTimestamp()), fn (array $file) => ! $this->hasRecord(...$file)));
+        $left = array_values(array_filter($files, fn (array $file) => ! $this->hasRecord(...$file)));
+        $lost = array_filter($left, fn (array $file) => $store->hadRecord(...$file));
+
+        if ($lost !== []) {
+            $this->error('Nothing was deleted: '.count($lost).' files had a record before, so this is an older copy of the database. See docs/documents.md.');
+
+            return self::FAILURE;
+        }
 
         if (count($left) > self::LIMIT) {
             $this->error('Nothing was deleted: '.count($left).' files have no record, which failed uploads cannot explain. See docs/documents.md.');
@@ -50,11 +61,14 @@ class CleanUpDocuments extends Command
         }
 
         foreach ($left as [$tenant, $document]) {
-            $store->delete($tenant, $document);
-            Log::channel('security')->info('document_file.removed', ['tenant_id' => $tenant, 'entity_type' => 'document_file', 'entity_id' => $document]);
+            $store->setAside($tenant, $document);
+            Log::channel('security')->info('document_file.set_aside', ['tenant_id' => $tenant, 'entity_type' => 'document_file', 'entity_id' => $document]);
         }
 
-        $this->info('Deleted: '.count($left).'.');
+        // Also those that the scanner has not seen yet.
+        array_map(fn (array $file) => $store->markRecorded(...$file), array_udiff($files, $left, fn (array $a, array $b) => $a <=> $b));
+        $deleted = $store->deleteSetAside(now()->subDays(30)->getTimestamp());
+        $this->info('Set aside: '.count($left).". Deleted after a month: {$deleted}.");
 
         return self::SUCCESS;
     }

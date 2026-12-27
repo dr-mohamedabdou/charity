@@ -45,6 +45,11 @@ class ClamAv
             return new ScanResult(ScanResult::FAILED);
         }
 
+        // It ran out of time, perhaps only because the server was busy.
+        if ($found[1] === 'Heuristics.Limits.Exceeded.MaxScanTime') {
+            return new ScanResult(ScanResult::FAILED);
+        }
+
         // Only reported with the right settings. It says that something was not looked at, not that it is harmful.
         return str_starts_with($found[1], 'Heuristics.Encrypted.') || str_starts_with($found[1], 'Heuristics.Limits.Exceeded')
             ? new ScanResult(ScanResult::UNSCANNABLE)

@@ -14,9 +14,11 @@ use App\Domain\Identity\Models\User;
 use App\Domain\Identity\Services\SecurityLog;
 use App\Domain\SocialAssessment\Services\ChecksInput;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Throwable;
@@ -32,6 +34,9 @@ class DocumentService
 
     private const MAX_PER_TRANSACTION = 10;
 
+    /** So that no organization fills the disk or the scanner's queue. */
+    private const MAX_PER_HOUR = 600;
+
     private const ALREADY_SAVED = 'This document has already been saved.';
 
     public function __construct(
@@ -44,6 +49,12 @@ class DocumentService
     public function upload(User $actor, FinancialTransaction $transaction, array $attributes): Document
     {
         $this->authorize($actor, $transaction);
+        $limit = "documents-saved|{$transaction->tenant_id}";
+
+        if (RateLimiter::tooManyAttempts($limit, self::MAX_PER_HOUR)) {
+            throw new ThrottleRequestsException('Your organization has saved too many documents within an hour. Try again later.', headers: ['Retry-After' => RateLimiter::availableIn($limit)]);
+        }
+
         $data = Validator::make($attributes, ['file' => ['required', 'file'], 'client_reference' => ['required', 'uuid']])->validate();
         /** @var UploadedFile $file */
         $file = $data['file'];
@@ -57,13 +68,17 @@ class DocumentService
             $this->ensure(false, 'file', $e->getMessage());
         }
 
-        return $this->transaction(function () use ($actor, $transaction, $data, $name, $contents, $type) {
+        $document = $this->transaction(function () use ($actor, $transaction, $data, $name, $contents, $type) {
             $this->ensureAcceptsDocuments($transaction);
             $this->ensure(Document::where('client_reference', $data['client_reference'])->doesntExist(), 'client_reference', self::ALREADY_SAVED);
             $this->ensure($this->store->hasRoom(strlen($contents)), 'file', 'There is no room for more documents at the moment. Tell whoever runs the server.');
 
             return $this->save($actor, $transaction, $data['client_reference'], $name, $contents, $type);
         }, 'client_reference', self::ALREADY_SAVED);
+        // Only what was saved counts. Otherwise someone without permission could use it up.
+        RateLimiter::hit($limit, 3600);
+
+        return $document;
     }
 
     private function save(User $actor, FinancialTransaction $transaction, string $reference, string $name, string $contents, string $type): Document

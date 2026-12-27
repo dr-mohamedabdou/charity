@@ -2,13 +2,17 @@
 
 namespace App\Domain\Documents\Scanning;
 
+use App\Domain\Documents\DocumentKeyUnavailable;
 use App\Domain\Documents\DocumentStore;
 use App\Domain\Documents\DocumentUnreadable;
+use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use RuntimeException;
+use Throwable;
 
 /**
  * Has waiting files scanned and saves the results, for all organizations one after the other. It uses its own database
@@ -21,65 +25,101 @@ class DocumentScanner
     /** Between attempts that failed: together about a day. */
     private const PAUSES = "(array[5, 60, 360, 960])[tries.count] * interval '1 minute'";
 
-    /** So that one organization with many files does not make the others wait. */
-    private const AT_A_TIME = 5;
-
     public function __construct(private readonly DocumentStore $store, private readonly ClamAv $scanner) {}
+
+    /** Whether everything is there that a scan needs. Returns the scanner's version. */
+    public function check(): string
+    {
+        $this->tenants();
+
+        return $this->evidence()['scanner'];
+    }
 
     /**
      * New files and those worth another attempt.
      *
-     * @param  bool  $again  Also those that failed too often.
+     * @param  bool  $again  Also those that failed too often, or that the scanner could not look into.
      * @return int|null How many were scanned, or null if another process is at it.
      */
     public function scanWaiting(int $seconds, bool $again = false): ?int
     {
-        $due = "state = 'waiting' or (state = 'failed' and ".($again ? 'true' : 'tries.count < '.self::ATTEMPTS.' and tries.last < now() - '.self::PAUSES).')';
+        $due = "state = 'waiting' or ".($again ? "state in ('failed', 'unscannable')"
+            : "(state = 'failed' and tries.count < ".self::ATTEMPTS.' and tries.last < now() - '.self::PAUSES.')');
 
-        return $this->alone('waiting', fn () => $this->scan($due, $seconds));
+        return $this->alone('waiting', fn () => $this->scan('waiting', $due, $seconds));
     }
 
-    /** Clean files of the last 30 days once more, because newer signatures may find what was missed. */
+    /** Files of the last 30 days once more, because newer signatures may find what was missed. */
     public function scanRecent(int $seconds): ?int
     {
-        return $this->alone('recent', fn () => $this->scan("state = 'clean' and d.created_at > now() - interval '30 days' and tries.last < now() - interval '12 hours'", $seconds));
+        return $this->alone('recent', fn () => $this->scan('recent', "state in ('clean', 'unscannable') and d.created_at > now() - interval '30 days' and tries.last < now() - interval '12 hours'", $seconds));
     }
 
-    private function scan(string $due, int $seconds): int
+    /** One file of each organization in turn, also from one run to the next, so that nobody has to wait for all files of another. */
+    private function scan(string $work, string $due, int $seconds): int
     {
-        $until = microtime(true) + $seconds;
-        $evidence = null;
-        $checked = 0;
+        $until = now()->addSeconds($seconds);
+        $evidence = $checked = null;
+        $scanned = 0;
         // Not twice in one run, even if the result makes it due again.
         $seen = [];
+        $last = (string) Cache::get("documents.served_last.{$work}");
+        $tenants = $this->tenants();
+        $queue = [...array_filter($tenants, fn (string $tenant) => $tenant > $last), ...array_filter($tenants, fn (string $tenant) => $tenant <= $last)];
 
-        do {
-            $before = count($seen);
+        while ($queue !== [] && now()->lt($until)) {
+            $tenant = array_shift($queue);
+            $document = $this->next($tenant, $due, $seen[$tenant] ?? []);
 
-            foreach ($this->tenants() as $tenant) {
-                foreach ($this->due($tenant, $due, $seen) as $document) {
-                    if (microtime(true) >= $until) {
-                        return count($seen);
-                    }
-
-                    // Only if there is something to do, and again after a while: its signatures may be new, or gone.
-                    if (microtime(true) - $checked > 600) {
-                        $evidence = $this->scanner->ensureTrustworthy();
-                        $checked = microtime(true);
-                    }
-
-                    $seen[] = $document->id;
-                    $this->scanOne($document, $evidence);
-                }
+            if ($document === null) {
+                continue;
             }
-        } while (count($seen) > $before);
 
-        return count($seen);
+            // Only if there is something to do, and again after a while: its signatures may be new, or gone.
+            if ($checked === null || $checked->lt(now()->subMinutes(10))) {
+                $evidence = $this->evidence();
+                $checked = now();
+            }
+
+            $queue[] = $tenant;
+            $seen[$tenant][] = $document->id;
+            Cache::forever("documents.served_last.{$work}", $tenant);
+            $scanned += (int) $this->scanOne($document, $evidence);
+        }
+
+        return $scanned;
     }
 
-    private function scanOne(object $document, array $evidence): void
+    /** @return array{scanner: string, signatures_at: CarbonImmutable} */
+    private function evidence(): array
     {
-        $scan = $this->result($document);
+        try {
+            $this->store->ensureUsable();
+        } catch (RuntimeException $e) {
+            throw new ScannerUnavailable($e->getMessage(), previous: $e);
+        }
+
+        return $this->scanner->ensureTrustworthy();
+    }
+
+    private function scanOne(object $document, array $evidence): bool
+    {
+        $this->store->markRecorded($document->tenant_id, $document->id);
+
+        // Deleted after a week. Nothing is left to scan.
+        if ($document->state === ScanResult::UNSCANNABLE && ! $this->store->exists($document->tenant_id, $document->id)) {
+            return false;
+        }
+
+        try {
+            $scan = $this->result($document);
+        } catch (DocumentKeyUnavailable $e) {
+            // Not the fault of the file, so it does not use up an attempt.
+            $this->warn('document_scanner.key_unavailable', ['reason' => $e->getMessage()]);
+
+            return false;
+        }
+
         $row = [
             'tenant_id' => $document->tenant_id, 'document_id' => $document->id, 'result' => $scan->result, 'finding' => $scan->finding, ...$evidence,
             // DocumentStore has compared it with the bytes that were read.
@@ -94,12 +134,16 @@ class DocumentScanner
         if ($scan->result === ScanResult::INFECTED) {
             $this->removeUseless($document->tenant_id);
         }
+
+        return true;
     }
 
     private function result(object $document): ScanResult
     {
         try {
             $bytes = $this->store->read($document->tenant_id, $document->id, $document->encryption_key, $document->sha256);
+        } catch (DocumentKeyUnavailable $e) {
+            throw $e;
         } catch (DocumentUnreadable $e) {
             Log::error($e->getMessage());
 
@@ -124,30 +168,48 @@ class DocumentScanner
                 SQL));
 
             foreach ($useless as $document) {
-                if ($this->store->delete($tenant, $document->document_id)) {
-                    Log::channel('security')->info('financial_document.contents_deleted', ['tenant_id' => $tenant, 'entity_type' => 'financial_document', 'entity_id' => $document->document_id, 'reason' => $document->result]);
+                $entity = ['tenant_id' => $tenant, 'entity_type' => 'financial_document', 'entity_id' => $document->document_id];
+
+                try {
+                    if ($this->store->delete($tenant, $document->document_id)) {
+                        Log::channel('security')->info('financial_document.contents_deleted', [...$entity, 'reason' => $document->result]);
+                    }
+                } catch (RuntimeException) {
+                    // Nobody can open it anyway. The others must not wait for that.
+                    $this->warn('financial_document.contents_not_deleted', $entity);
                 }
             }
         }
     }
 
-    /** Says in the log, at most every 15 minutes, that files wait in vain. */
+    /** Files wait in vain. */
     public function reportUnavailable(ScannerUnavailable $reason): void
     {
-        if (Cache::add('documents.scanner_unavailable', true, now()->addMinutes(15))) {
-            Log::channel('security')->warning('document_scanner.unavailable', ['reason' => $reason->getMessage()]);
+        $this->warn('document_scanner.unavailable', ['reason' => $reason->getMessage()]);
+    }
+
+    /** Something that nobody expected. The other log has the details. */
+    public function reportCrash(Throwable $reason): void
+    {
+        $this->warn('document_scanner.crashed', ['error' => $reason::class]);
+    }
+
+    /** At most every 15 minutes for the same thing, because this runs every minute. */
+    private function warn(string $event, array $details): void
+    {
+        if (Cache::add('documents.warned.'.sha1($event.json_encode($details)), true, now()->addMinutes(15))) {
+            Log::channel('security')->warning($event, $details);
         }
     }
 
-    /** @return list<object> */
-    private function due(string $tenant, string $due, array $seen): array
+    private function next(string $tenant, string $due, array $seen): ?object
     {
-        return $this->within($tenant, fn (Connection $database) => $database->select(<<<SQL
-            select d.id, d.tenant_id, d.encryption_key, d.sha256
+        return $this->within($tenant, fn (Connection $database) => $database->selectOne(<<<SQL
+            select d.id, d.tenant_id, d.encryption_key, d.sha256, s.state
             from documents d join document_states s on s.tenant_id = d.tenant_id and s.document_id = d.id
             cross join lateral (select count(*)::int as count, max(scanned_at) as last from document_scans a where a.tenant_id = d.tenant_id and a.document_id = d.id) tries
-            where ({$due}) and d.id <> all (?::uuid[]) order by d.created_at, d.id limit ?
-            SQL, ['{'.implode(',', $seen).'}', self::AT_A_TIME]));
+            where ({$due}) and d.id <> all (?::uuid[]) order by d.created_at, d.id limit 1
+            SQL, ['{'.implode(',', $seen).'}']));
     }
 
     /** @return list<string> */

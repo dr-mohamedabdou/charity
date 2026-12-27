@@ -2,26 +2,26 @@
 
 namespace App\Domain\Documents\Console;
 
-use App\Domain\Documents\Scanning\ClamAv;
 use App\Domain\Documents\Scanning\DocumentScanner;
 use App\Domain\Documents\Scanning\ScannerUnavailable;
 use Illuminate\Console\Command;
+use Throwable;
 
 class ScanDocuments extends Command
 {
     protected $signature = 'documents:scan
-        {--recent : Scan clean files of the last 30 days again (nightly)}
-        {--again : Also try files that failed too often}
-        {--check : Only check the scanner and its settings}
+        {--recent : Scan files of the last 30 days again (nightly)}
+        {--again : Also try files that failed too often or could not be scanned, unless they are deleted}
+        {--check : Only check the scanner, its settings, the database login, the folder and the keys}
         {--seconds= : Begin no other file after this time (default 50, with --recent 10800)}';
 
     protected $description = 'Have uploaded documents scanned for viruses (needs the scanner\'s database connection)';
 
-    public function handle(DocumentScanner $documents, ClamAv $scanner): int
+    public function handle(DocumentScanner $documents): int
     {
         try {
             if ($this->option('check')) {
-                $this->info($scanner->ensureTrustworthy()['scanner'].' works, and its settings are right.');
+                $this->info($documents->check().' works. Its settings, the database login, the folder and the keys are right.');
 
                 return self::SUCCESS;
             }
@@ -34,6 +34,10 @@ class ScanDocuments extends Command
             $this->error($e->getMessage());
 
             return self::FAILURE;
+        } catch (Throwable $e) {
+            $documents->reportCrash($e);
+
+            throw $e;
         }
 
         $this->info($scanned === null ? 'Another process is scanning already.' : "Scanned: {$scanned}.");

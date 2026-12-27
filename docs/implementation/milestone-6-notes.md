@@ -92,5 +92,6 @@ were built last.
 - Documents, 6D.2: scanning runs as a command every minute, not as a queued job, because no queue worker exists and a missed run is simply made up for.
 - A file that turns out to be infected only later is blocked but kept, encrypted. The design said only "deleted at once" for infected files; this one may be the evidence for a posted
   transaction, and signatures are sometimes wrong. Deleting it needs two people, like all deletion (6D.5).
+- A file that had a record is marked by its permissions instead of in a list, because the mark must survive when the database, or a list beside it, is an older copy.
 - Our checks do not open files. Tools that unpack images and PDFs have weaknesses of their own, and ClamAV does it in a process of its own.
 - The tables for acceptance and rules wait for 6D.4. Until then they would be open to writing without what protects them.

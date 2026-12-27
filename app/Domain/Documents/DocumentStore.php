@@ -21,6 +21,9 @@ class DocumentStore
 
     private const CIPHER = 'aes-256-gcm';
 
+    /** Of a file whose record was seen. New ones have 0600. */
+    private const HAD_RECORD = 0400;
+
     /**
      * Writes a new file and never over another. Call it before saving the record, so that no record lacks its file.
      *
@@ -29,6 +32,7 @@ class DocumentStore
     public function write(string $tenantId, string $documentId, string $contents): array
     {
         [$name, $key] = $this->currentKey();
+        $this->rememberKey($name, $key);
         $nonce = random_bytes(12);
         $encrypted = openssl_encrypt($contents, self::CIPHER, $key, OPENSSL_RAW_DATA, $nonce, $tag, $this->label($tenantId, $documentId, $name));
 
@@ -44,12 +48,12 @@ class DocumentStore
     /** The bytes exactly as uploaded, or an exception. */
     public function read(string $tenantId, string $documentId, string $keyName, string $sha256): string
     {
-        $key = $this->keys()[$keyName] ?? throw new DocumentUnreadable("The key \"{$keyName}\" of document {$documentId} is not available.");
-        $path = $this->path($tenantId, $documentId);
-        $file = is_file($path) ? file_get_contents($path) : false;
+        $key = $this->keys()[$keyName] ?? throw new DocumentKeyUnavailable("The key \"{$keyName}\" is not available.");
+        $this->ensureSameKey($keyName, $key);
+        $file = @file_get_contents($this->path($tenantId, $documentId));
 
         if ($file === false) {
-            throw new DocumentUnreadable("The file of document {$documentId} is missing.");
+            throw new DocumentUnreadable("The file of document {$documentId} is missing, or cannot be read by this user.");
         }
 
         $contents = str_starts_with($file, self::FORMAT) && strlen($file) >= 32
@@ -72,11 +76,68 @@ class DocumentStore
             return false;
         }
 
-        if (! unlink($path)) {
+        if (! @unlink($path)) {
             throw new RuntimeException("The file of document {$documentId} could not be deleted.");
         }
 
         return true;
+    }
+
+    /** Refuses settings with which every file would fail. */
+    public function ensureUsable(): void
+    {
+        $root = Storage::disk(self::DISK)->path('');
+
+        // Not created here: a disk that is not mounted looks like this.
+        if (! is_readable($root) || ! is_writable($root)) {
+            throw new RuntimeException('The folder for documents does not exist, or this user cannot use it.');
+        }
+
+        $this->currentKey();
+
+        foreach ($this->keys() as $name => $key) {
+            $this->ensureSameKey($name, $key);
+        }
+    }
+
+    public function exists(string $tenantId, string $documentId): bool
+    {
+        return is_file($this->path($tenantId, $documentId));
+    }
+
+    /**
+     * Marks the file as one that has a record, by its permissions. Should the record be gone one day, then the
+     * database is an older one, and the file is no leftover.
+     */
+    public function markRecorded(string $tenantId, string $documentId, bool $isRecorded = true): void
+    {
+        @chmod($this->path($tenantId, $documentId), $isRecorded ? self::HAD_RECORD : 0600);
+    }
+
+    public function hadRecord(string $tenantId, string $documentId): bool
+    {
+        return (fileperms($this->path($tenantId, $documentId)) & 0777) === self::HAD_RECORD;
+    }
+
+    /** Out of the way, but not deleted yet. */
+    public function setAside(string $tenantId, string $documentId): void
+    {
+        $path = $this->path($tenantId, $documentId);
+        $target = $this->root().strtolower("/.set-aside/{$tenantId}/{$documentId}");
+        $this->ensureFolder(dirname($target));
+
+        // The time tells when it was set aside.
+        if (! @touch($path) || ! @rename($path, $target)) {
+            throw new RuntimeException("The file of document {$documentId} could not be set aside.");
+        }
+    }
+
+    /** @return int How many of those set aside before this time were deleted. */
+    public function deleteSetAside(int $timestamp): int
+    {
+        $old = array_filter(glob($this->root().'/.set-aside/*/*') ?: [], fn (string $path) => is_file($path) && filemtime($path) < $timestamp);
+
+        return count(array_filter($old, fn (string $path) => @unlink($path)));
     }
 
     /** PostgreSQL may share the disk, and must never run out of room because of documents. */
@@ -142,10 +203,11 @@ class DocumentStore
             throw new RuntimeException('The document cannot be written, or exists already.');
         }
 
-        $isSaved = chmod($path, 0600) && fwrite($file, $bytes) === strlen($bytes) && fsync($file);
+        // Laravel would turn the warning about a full disk into an exception, and the rest of the file would stay.
+        $isSaved = @chmod($path, 0600) && @fwrite($file, $bytes) === strlen($bytes) && @fsync($file);
 
-        if (! (fclose($file) && $isSaved)) {
-            unlink($path);
+        if (! (@fclose($file) && $isSaved)) {
+            @unlink($path);
 
             throw new RuntimeException('The document could not be written completely.');
         }
@@ -164,6 +226,58 @@ class DocumentStore
     private function label(string $tenantId, string $documentId, string $keyName): string
     {
         return strtolower("{$tenantId}/{$documentId}")."/{$keyName}";
+    }
+
+    /** Leaves a fingerprint of the key beside the files, so that nobody uses its name for another one. */
+    private function rememberKey(string $name, string $key): void
+    {
+        $path = $this->fingerprintPath($name);
+
+        if (! is_file($path)) {
+            // Whole or not at all, also if two do it at the same time.
+            $new = $path.'.'.bin2hex(random_bytes(8));
+
+            if (@file_put_contents($new, $this->fingerprint($key)) !== 64) {
+                @unlink($new);
+
+                throw new RuntimeException('The folder for documents cannot be written to.');
+            }
+
+            @link($new, $path);
+            unlink($new);
+        }
+
+        $this->ensureSameKey($name, $key);
+    }
+
+    private function ensureSameKey(string $name, string $key): void
+    {
+        $path = $this->fingerprintPath($name);
+
+        if (! is_file($path)) {
+            return;
+        }
+
+        $fingerprint = @file_get_contents($path);
+
+        if ($fingerprint === false) {
+            throw new DocumentKeyUnavailable("The file .key-{$name} in the folder for documents cannot be read by this user.");
+        }
+
+        if (! hash_equals($fingerprint, $this->fingerprint($key))) {
+            throw new DocumentKeyUnavailable("The key \"{$name}\" is not the one that encrypted earlier files. A new key needs a new name.");
+        }
+    }
+
+    private function fingerprintPath(string $name): string
+    {
+        return $this->root()."/.key-{$name}";
+    }
+
+    /** Does not help to find the key, which is random. */
+    private function fingerprint(string $key): string
+    {
+        return hash_hmac('sha256', 'fingerprint of a key for documents', $key);
     }
 
     /** @return array{string, string} */

@@ -10,10 +10,12 @@ use App\Domain\Documents\Services\DocumentService;
 use App\Domain\Finance\Models\FinancialTransaction;
 use App\Domain\Tenancy\Models\Tenant;
 use App\Domain\Tenancy\TenantStatus;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use RuntimeException;
 use Tests\Feature\Finance\FinanceTestCase;
 use Tests\Feature\RunsConcurrently;
 
@@ -41,6 +43,9 @@ class DocumentScannerTest extends FinanceTestCase
 
             public int $checks = 0;
 
+            /** Called for each file, to let time pass. */
+            public ?\Closure $during = null;
+
             public array $seen = [];
 
             public array $answers = ['virus' => 'infected', 'strange' => 'unscannable', 'silent' => 'failed'];
@@ -55,6 +60,7 @@ class DocumentScannerTest extends FinanceTestCase
             public function scan(string $bytes): ScanResult
             {
                 $this->seen[] = $bytes;
+                $this->during?->__invoke();
                 // Nobody waits for the scanner with a transaction open.
                 $open = DB::connection('pgsql_scanner')->transactionLevel();
                 foreach ($this->answers as $word => $result) {
@@ -123,6 +129,111 @@ class DocumentScannerTest extends FinanceTestCase
         $this->artisan('documents:scan')->assertSuccessful();
         $this->artisan('documents:scan', ['--check' => true])->assertSuccessful();
         $this->assertSame('infected', $this->state($id));
+    }
+
+    public function test_the_check_covers_the_login_the_folder_and_the_keys(): void
+    {
+        $id = $this->upload('fine');
+        $fails = function (array $settings) {
+            $before = array_map(config(...), array_keys($settings));
+            config($settings);
+            DB::purge('pgsql_scanner');
+            try {
+                $this->assertNotSame(0, $this->withoutMockingConsoleOutput()->artisan('documents:scan', ['--check' => true]));
+            } catch (QueryException $e) {
+                $this->assertStringContainsString('authentication failed', $e->getMessage());
+            } finally {
+                config(array_combine(array_keys($settings), $before));
+                DB::purge('pgsql_scanner');
+            }
+        };
+        $fails(['documents.key' => '']);
+        $fails(['documents.key' => 'test:'.base64_encode(str_repeat('x', 32))]);
+        $fails(['database.connections.pgsql_scanner.password' => 'wrong']);
+        $this->assertContains('document_scanner.crashed', $this->loggedEvents());
+
+        // With a wrong key, files wait and lose no attempts.
+        $key = config('documents.key');
+        config(['documents.key' => 'test:'.base64_encode(str_repeat('x', 32))]);
+        $this->assertSame(1, $this->artisan('documents:scan'));
+        config(['documents.key' => 'new:'.base64_encode(str_repeat('n', 32))]);
+        $this->assertSame(0, $this->artisan('documents:scan'));
+        $this->assertContains('document_scanner.key_unavailable', $this->loggedEvents());
+        $this->assertSame(['waiting', []], [$this->state($id), $this->scans($id)]);
+        config(['documents.key' => $key]);
+        $this->artisan('documents:scan');
+        $this->assertSame('clean', $this->state($id));
+    }
+
+    public function test_one_bad_file_does_not_stop_the_others(): void
+    {
+        [$unreadable, $undeletable, $fine] = [$this->upload('fine'), $this->upload('virus'), $this->upload('fine')];
+        // The tests may run as root, whom permissions do not stop. A store that behaves as if it was stopped.
+        $this->app->instance(DocumentStore::class, new class($unreadable, $undeletable) extends DocumentStore
+        {
+            public function __construct(private readonly string $unreadable, private readonly string $undeletable) {}
+
+            public function read(string $tenantId, string $documentId, string $keyName, string $sha256): string
+            {
+                if ($documentId === $this->unreadable) {
+                    rename($path = Storage::disk(self::DISK)->path("{$tenantId}/{$documentId}"), "{$path}.x");
+                }
+
+                return parent::read($tenantId, $documentId, $keyName, $sha256);
+            }
+
+            public function delete(string $tenantId, string $documentId): bool
+            {
+                return $documentId === $this->undeletable ? throw new RuntimeException('It could not be deleted.') : parent::delete($tenantId, $documentId);
+            }
+        });
+        $this->artisan('documents:scan')->expectsOutputToContain('Scanned: 3')->assertSuccessful();
+        $this->artisan('documents:scan')->assertSuccessful();
+        $this->assertSame(['failed', 'infected', 'clean'], array_map($this->state(...), [$unreadable, $undeletable, $fine]));
+        $this->assertCount(1, array_keys($this->loggedEvents(), 'financial_document.contents_not_deleted'));
+    }
+
+    public function test_a_file_that_could_not_be_scanned_gets_another_chance(): void
+    {
+        [$id, $gone] = [$this->upload('strange'), $this->upload('strange')];
+        $this->artisan('documents:scan');
+        Storage::disk(DocumentStore::DISK)->delete("{$this->tenantA->id}/{$gone}");
+        $this->artisan('documents:scan')->expectsOutputToContain('Scanned: 0');
+        $this->artisan('documents:scan', ['--again' => true])->expectsOutputToContain('Scanned: 1');
+        $this->assertCount(1, $this->scans($gone));
+
+        $this->scanner->answers = [];
+        $this->age($id, '1 day');
+        $this->artisan('documents:scan', ['--recent' => true])->expectsOutputToContain('Scanned: 1');
+        $this->assertSame('clean', $this->state($id));
+    }
+
+    public function test_the_scanner_is_checked_again_during_a_long_run(): void
+    {
+        array_map(fn () => $this->upload('fine'), range(1, 3));
+        $this->scanner->during = fn () => $this->travel(6)->minutes();
+        $this->artisan('documents:scan', ['--seconds' => 3600])->expectsOutputToContain('Scanned: 3');
+        $this->assertSame(2, $this->scanner->checks);
+    }
+
+    public function test_organizations_take_turns_also_from_one_run_to_the_next(): void
+    {
+        $ids = array_map(fn () => $this->upload('fine'), range(1, 3));
+        $other = $this->uploadForB();
+        // Each run has time for one file.
+        $this->scanner->during = fn () => $this->travel(1)->minutes();
+        $this->artisan('documents:scan')->expectsOutputToContain('Scanned: 1');
+        $this->artisan('documents:scan')->expectsOutputToContain('Scanned: 1');
+        $this->assertSame('clean', $this->state($other, $this->tenantB));
+        $this->assertSame(['clean', 'waiting', 'waiting'], array_map($this->state(...), $ids));
+
+        // And within one run.
+        $this->scanner->during = null;
+        $this->scanner->seen = [];
+        $second = $this->uploadForB('again');
+        $this->artisan('documents:scan')->expectsOutputToContain('Scanned: 3');
+        $this->assertStringContainsString('again', implode('', array_slice($this->scanner->seen, 0, 2)));
+        $this->assertSame('clean', $this->state($second, $this->tenantB));
     }
 
     public function test_failed_attempts_are_repeated_with_pauses_and_then_given_up(): void
@@ -234,9 +345,28 @@ class DocumentScannerTest extends FinanceTestCase
         $this->artisan('documents:clean-up', ['--accept-database' => true])->assertSuccessful();
         $this->assertCount(4, $this->files());
 
-        $this->artisan('documents:clean-up')->expectsOutputToContain('Deleted: 1.')->assertSuccessful();
+        // Each part of the identity counts.
+        $identity = $store->rememberedDatabase();
+        $parts = explode('/', $identity);
+        $real = $this->owner()->selectOne('select (select system_identifier from pg_control_system()) as system, (select timeline_id from pg_control_checkpoint()) as timeline,
+            (select oid from pg_database where datname = current_database()) as number');
+        $this->assertSame(array_map(strval(...), array_values((array) $real)), $parts);
+        foreach (array_keys($parts) as $i) {
+            $store->rememberDatabase(implode('/', array_replace($parts, [$i => '9'])));
+            $this->artisan('documents:clean-up')->expectsOutputToContain('not confirmed')->assertFailed();
+        }
+        $store->rememberDatabase($identity);
+
+        $this->artisan('documents:clean-up')->expectsOutputToContain('Set aside: 1. Deleted after a month: 0.')->assertSuccessful();
         $this->assertEqualsCanonicalizing([...$kept, $young], $this->files());
-        $this->assertContains('document_file.removed', $this->loggedEvents());
+        $this->assertContains('document_file.set_aside', $this->loggedEvents());
+        $aside = $disk->path(".set-aside/{$this->tenantA->id}/{$old}");
+        $this->assertFileExists($aside);
+        touch($aside, time() - 29 * 86400);
+        $this->artisan('documents:clean-up')->expectsOutputToContain('Set aside: 0. Deleted after a month: 0.');
+        touch($aside, time() - 31 * 86400);
+        $this->artisan('documents:clean-up')->expectsOutputToContain('Set aside: 0. Deleted after a month: 1.');
+        $this->assertFileDoesNotExist($aside);
 
         for ($i = 0; $i < 101; $i++) {
             $store->write($this->tenantA->id, $id = (string) Str::uuid(), 'x');
@@ -244,6 +374,30 @@ class DocumentScannerTest extends FinanceTestCase
         }
         $this->artisan('documents:clean-up')->expectsOutputToContain('101 files')->assertFailed();
         $this->assertCount(104, $this->files());
+    }
+
+    public function test_after_going_back_to_a_snapshot_newer_files_stay(): void
+    {
+        [$scanned, $seen] = [$this->upload('fine'), $this->upload('fine')];
+        $this->artisan('documents:clean-up', ['--accept-database' => true]);
+        // One was seen by the scanner, the other only by the nightly run.
+        $this->withinScanner($this->tenantA, fn ($db) => $db->table('document_scans')->insert(['tenant_id' => $this->tenantA->id, 'document_id' => $seen, 'result' => 'unscannable']));
+        $this->artisan('documents:scan')->expectsOutputToContain('Scanned: 1');
+        $disk = Storage::disk(DocumentStore::DISK);
+        $path = fn (string $id) => $disk->path("{$this->tenantA->id}/{$id}");
+        $this->assertSame([0400, 0600], [fileperms($path($scanned)) & 0777, fileperms($path($seen)) & 0777]);
+        array_map(fn ($id) => touch($path($id), time() - 90000), [$scanned, $seen]);
+        $this->artisan('documents:clean-up')->assertSuccessful();
+        $this->assertSame(0400, fileperms($path($seen)) & 0777);
+
+        // The same database, but older: it has the same identity and does not know the files.
+        $this->owner()->statement('TRUNCATE documents CASCADE');
+        $this->artisan('documents:clean-up')->expectsOutputToContain('2 files had a record before')->assertFailed();
+        $this->assertCount(2, $this->files());
+
+        // Only after someone confirmed it.
+        $this->artisan('documents:clean-up', ['--accept-database' => true]);
+        $this->artisan('documents:clean-up')->expectsOutputToContain('Set aside: 2')->assertSuccessful();
     }
 
     private function upload(string $contents): string
@@ -254,18 +408,19 @@ class DocumentScannerTest extends FinanceTestCase
     }
 
     /** Written directly: the other organization has no accounts here. */
-    private function uploadForB(): string
+    private function uploadForB(string $contents = 'fine'): string
     {
-        $user = $this->createUser($this->tenantB, 'b@b.test')->id;
+        $user = $this->createUser($this->tenantB, Str::random(8).'@b.test')->id;
+        $code = Str::upper(Str::random(8));
 
-        return $this->withDatabaseTenant($this->tenantB, function () use ($user) {
+        return $this->withDatabaseTenant($this->tenantB, function () use ($user, $code, $contents) {
             $own = ['tenant_id' => $this->tenantB->id];
             [$account, $category, $transaction, $id] = array_map(fn () => (string) Str::uuid(), range(1, 4));
-            DB::table('financial_accounts')->insert([...$own, 'id' => $account, 'code' => 'B', 'name' => 'n', 'type' => 'cashbox', 'branch_id' => $this->branches['B1'], 'currency' => 'EGP']);
-            DB::table('financial_categories')->insert([...$own, 'id' => $category, 'code' => 'B', 'name' => 'n', 'direction' => 'income']);
+            DB::table('financial_accounts')->insert([...$own, 'id' => $account, 'code' => $code, 'name' => 'n', 'type' => 'cashbox', 'branch_id' => $this->branches['B1'], 'currency' => 'EGP']);
+            DB::table('financial_categories')->insert([...$own, 'id' => $category, 'code' => $code, 'name' => 'n', 'direction' => 'income']);
             DB::table('financial_transactions')->insert([...$own, 'id' => $transaction, 'type' => 'income', 'transaction_date' => '2026-06-10', 'amount' => 5, 'currency' => 'EGP',
                 'destination_account_id' => $account, 'category_id' => $category, 'client_reference' => (string) Str::uuid(), 'recorded_by_user_id' => $user]);
-            DB::table('documents')->insert([...$own, ...app(DocumentStore::class)->write($this->tenantB->id, $id, $this->pdf()), 'id' => $id, 'original_name' => 'b.pdf',
+            DB::table('documents')->insert([...$own, ...app(DocumentStore::class)->write($this->tenantB->id, $id, $this->pdf($contents)), 'id' => $id, 'original_name' => 'b.pdf',
                 'mime_type' => 'application/pdf', 'client_reference' => (string) Str::uuid(), 'uploaded_by_user_id' => $user]);
             DB::table('financial_transaction_documents')->insert([...$own, 'document_id' => $id, 'financial_transaction_id' => $transaction]);
 

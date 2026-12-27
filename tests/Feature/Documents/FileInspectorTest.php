@@ -16,7 +16,7 @@ class FileInspectorTest extends TestCase
             ['application/pdf', $this->pdf(), 'receipt.pdf'], ['application/pdf', $this->pdf(), 'إيصال.PDF'], ['image/png', $this->png(), 'x.png'],
             ['image/jpeg', $this->jpeg(), 'x.jpg'], ['image/jpeg', $this->jpeg(), 'x.JPEG'],
             // As phones make them: something after the end, and filling before a marker.
-            ['image/jpeg', $this->jpeg().'more', 'x.jpg'], ['image/jpeg', str_replace("\xFF\xC0", "\xFF\xFF\xC0", $this->jpeg()), 'x.jpg'],
+            ['image/jpeg', $this->jpeg().'more', 'x.jpg'], ['image/png', $this->png().'more', 'x.png'], ['image/jpeg', str_replace("\xFF\xC0", "\xFF\xFF\xC0", $this->jpeg()), 'x.jpg'],
             // Words that only look like it.
             ['application/pdf', $this->pdf('/EncryptMetadata2 (Encrypt)'), 'x.pdf'], ['image/png', $this->png(10000, 10000), 'x.png'],
         ] as [$type, $bytes, $name]) {
@@ -55,7 +55,7 @@ class FileInspectorTest extends TestCase
     {
         $png = $this->png();
         $start = substr($png, 0, 33);
-        $damaged = [substr($png, 0, -1), $png.'more', substr_replace($png, 'X', 20, 1), $this->png(0), $start.$this->pngPart('IEND', ''), $start, substr($png, 0, 8),
+        $damaged = [substr($png, 0, -1), substr_replace($png, 'X', 20, 1), $this->png(0), $start.$this->pngPart('IEND', ''), $start, substr($png, 0, 8),
             $start.substr($start, 8).substr($png, 33), substr($png, 0, 8).substr($png, 33), substr($png, 0, 8).$this->pngPart('IHDR', 'short').substr($png, 33)];
         foreach ($damaged as $i => $bytes) {
             $this->assertRefused('damaged', $bytes, 'x.png', "PNG {$i}");
@@ -65,7 +65,7 @@ class FileInspectorTest extends TestCase
         for ($length = 3; $length < strlen($jpeg); $length++) {
             $this->assertRefused('damaged', substr($jpeg, 0, $length), 'x.jpg', "JPEG of {$length}");
         }
-        foreach ([$this->jpeg(0), $this->jpeg(1, 0), "\xFF\xD8".$this->jpegPart(0xE0, 'x')."\xFF\xD9", str_replace("\xFF\xC0", "\xFF\xC4", $jpeg), str_replace("\xFF\xC0", 'xx', $jpeg),
+        foreach ([str_replace("\xFF\xDA", substr($this->jpeg(9, 9), 20, 13)."\xFF\xDA", $jpeg), $this->jpeg(0), $this->jpeg(1, 0), "\xFF\xD8".$this->jpegPart(0xE0, 'x')."\xFF\xD9", str_replace("\xFF\xC0", "\xFF\xC4", $jpeg), str_replace("\xFF\xC0", 'xx', $jpeg),
             "\xFF\xD8".$this->jpegPart(0xC0, 'x').$this->jpegPart(0xDA, '')."\xFF\xD9", "\xFF\xD8".$this->jpegPart(0xC0, "\x08\0\x01\0\x01\x01")."\xFF\xD9"] as $i => $bytes) {
             $this->assertRefused('damaged', $bytes, 'x.jpg', "JPEG {$i}");
         }

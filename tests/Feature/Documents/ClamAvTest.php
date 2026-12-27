@@ -102,7 +102,7 @@ class ClamAvTest extends TestCase
             $this->startReplacement('ClamAV 1.5.5', $answer);
             $this->assertEquals(new ScanResult('failed'), (new ClamAv)->scan('x'), $answer);
         }
-        foreach (['Heuristics.Encrypted.PDF' => 'unscannable', 'Heuristics.Limits.Exceeded.MaxFileSize' => 'unscannable', 'Heuristics.Phishing.Email' => 'infected', 'Win.Heuristics.Encrypted.x' => 'infected'] as $finding => $result) {
+        foreach (['Heuristics.Encrypted.PDF' => 'unscannable', 'Heuristics.Limits.Exceeded.MaxFileSize' => 'unscannable', 'Heuristics.Limits.Exceeded.MaxScanTime' => 'failed', 'Heuristics.Phishing.Email' => 'infected', 'Win.Heuristics.Encrypted.x' => 'infected'] as $finding => $result) {
             $this->startReplacement('ClamAV 1.5.5', "stream: {$finding} FOUND");
             $this->assertSame($result, (new ClamAv)->scan('x')->result, $finding);
         }
