@@ -192,7 +192,9 @@ runs without an error, but does not record who edits, so those editors could app
 [requests](#requests-from-before-the-sixth-migration) edited meanwhile as those from before.
 
 Once there is any request, the sixth refuses to be rolled back, because that would delete the record of who edited it.
-A rollback of all six then stops there with nothing changed. Correct mistakes with a new migration instead. On a database
+**That does not protect finance:** its migrations came later, so a rollback undoes them first. If no organization is set up yet, it can
+delete accounts, categories and drafts that were already prepared before it stops at the sixth. So do not roll back once there are
+requests or accounts. Correct mistakes with a new migration instead. On a database
 without requests, close the application before rolling back: each migration is rolled back on its own, so a request
 started in between is kept, but [stops the rollback halfway](#if-a-rollback-stopped-halfway). A rollback gives up after a few
 seconds if the application is still in use, and refuses to run at an isolation level other than PostgreSQL's default,

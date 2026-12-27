@@ -78,7 +78,9 @@ class PaymentIsolationTest extends PaymentTestCase
 
     public function test_the_match_cannot_be_avoided_by_when_or_from_where_it_is_checked(): void
     {
+        [$early] = $this->write(['distributed_on' => '2026-06-17'], null);
         $this->begin();
+        $this->takeBack($early, null, [], null);
         // At the commit itself.
         try {
             $this->write([], null, check: false);
@@ -101,13 +103,15 @@ class PaymentIsolationTest extends PaymentTestCase
                 DB::statement('set constraints all immediate');
             }));
         }
-        // At a level that would not see a setup or closing.
+        // At a level that would not see a setup or closing. Nothing is paid here, so no check of a payment refuses it.
+        $again = ['distributed_on' => '2026-06-17', 'replaces_distribution_id' => $early];
         try {
             DB::statement('set session characteristics as transaction isolation level repeatable read');
-            $this->assertRefused('isolation', fn () => $this->write());
+            $this->assertRefused('isolation', fn () => $this->write($again, null));
         } finally {
             DB::statement('set session characteristics as transaction isolation level read committed');
         }
+        $this->write($again, null);
     }
 
     public function test_the_application_does_not_depend_on_the_default_of_the_server(): void

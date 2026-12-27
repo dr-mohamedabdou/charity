@@ -49,9 +49,10 @@ return new class extends Migration
         $this->replaceChecks(withAccounts: true);
     }
 
-    /** Refuses once there is an account for vouchers, and whatever the migration before it refuses, so that a rollback does not stop halfway. */
+    /** Refuses once there is an account for vouchers, and whatever the migration before it refuses, so that a rollback does not stop between them. */
     public function down(): void
     {
+        $this->ensureDaysOfReversalsAreKept();
         DB::unprepared(<<<'SQL'
             -- Constraints check every row. A query would see none, because row-level security applies to the owner too.
             ALTER TABLE financial_closings ADD CONSTRAINT financial_closings_none_check CHECK (last_transaction_number IS NULL);
@@ -76,6 +77,26 @@ return new class extends Migration
             SQL);
         $this->replaceChecks(withAccounts: false);
         DB::unprepared('ALTER TABLE assistance_distributions DROP COLUMN before_voucher_accounts');
+    }
+
+    /** The same check as in the migration before. Row-level security also binds the owner, so tenants are handled one at a time. */
+    private function ensureDaysOfReversalsAreKept(): void
+    {
+        $present = DB::scalar("select current_setting('app.current_tenant_id', true)");
+
+        foreach (DB::table('tenants')->pluck('id') as $tenantId) {
+            DB::select("select set_config('app.current_tenant_id', ?, true)", [$tenantId]);
+            DB::unprepared(<<<'SQL'
+                DO $$ BEGIN
+                    IF EXISTS (SELECT 1 FROM assistance_distributions d JOIN tenants t ON t.id = d.tenant_id
+                        WHERE d.reversed_on <> (d.reversed_at AT TIME ZONE t.timezone)::date) THEN
+                        RAISE check_violation USING MESSAGE = 'The timezone was changed, so the days of reversals would be lost.';
+                    END IF;
+                END $$;
+                SQL);
+        }
+
+        DB::select("select set_config('app.current_tenant_id', ?, true)", [$present ?? '']);
     }
 
     /** The checks as they were, except for what they say about vouchers. */

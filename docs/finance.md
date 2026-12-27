@@ -178,8 +178,11 @@ out is the expense.** The balance is what is still in hand.
   it was, reverse that expense and record it again for the vouchers already handed out; then enter the rest as a transfer from the
   account that paid. Otherwise the same money counts twice.
 - **Those handed out by an earlier version** stay as they are: no payment, and a figure of their own in reports. Reversing
-  one moves nothing. If such a voucher really came back and will be used again, or was recorded wrongly and is
-  recorded again, enter its value as income in the voucher account first.
+  one moves nothing. If such a voucher really came back and will be used again, enter its value as income in the voucher account.
+  - **A wrong one dated on or after the start** is recorded again like any voucher now, from the voucher account. If the account does not
+    hold its value yet, enter that as income first.
+  - **A wrong one dated before the start** is [replaced](#mistakes-from-before-the-start), which pays nothing. Do **not** enter income
+    for it: the account would show vouchers that do not exist.
 
 An accountant should confirm that assistance is an expense when a voucher is handed out, and not when it is bought.
 
@@ -394,7 +397,7 @@ leaves out. What is made again has a new ID, so note which one belongs to the ol
 | `financial_transaction.cancelled` | If the backup still has the draft, cancel it again. Otherwise nothing |
 | `financial_account.statement_viewed`, `financial_report.deliveries_viewed` | Nothing: these only say who looked |
 | `financial_closing.closed`, `.reopened` | Repeat it with the old `closed_through`, at this place in the log. If a closing comes too early, what belongs in those days is refused. For this and the setup, send the confirmations it asks for, as the numbers are now |
-| `assistance_distribution.recorded` for money | Record it again with [the right date](#the-date-of-a-delivery) and the old account and method. Its payment is made at the same time |
+| `assistance_distribution.recorded` for money | First see [vouchers without a payment](#money-whose-delivery-cannot-be-recorded). Record the others again with [the right date](#the-date-of-a-delivery) and the old account and method. Its payment is made at the same time |
 | `assistance_distribution.reversed` for money | Reverse it again with the old `reversal_kind`, `returned_on` and account |
 
 Drafts that nobody had posted are gone too. Tell the people who recorded them.
@@ -434,7 +437,11 @@ expense** at this place in the log: the real amount, date, account and method, i
   the expenses contain it. Tell the organization, and have its accountant confirm this treatment.
 - If the delivery was reversed later, reverse this expense at that place in the log.
 - Goods were not paid from an account. Record nothing for them. The same holds for vouchers without a payment in the old database, which an
-  earlier version handed out. If the backup lacks them, they cannot be recorded again without one, so note them for the organization.
+  earlier version handed out. If the backup lacks one, compare its date with the start of finance in the old database:
+  - **Before the start:** record it again at its place in the log, like other deliveries from before the start.
+  - **On or after the start: do not enter it, also not where the log has it before the setup.** There the application would still accept it,
+    but then refuse the old start. Treat it like a delivery that the application refuses, and note it for the organization. If it was
+    entered already, reverse it before setting finance up.
 
 ### Comparing the money
 
@@ -497,7 +504,8 @@ This runs `2026_12_27_000001`, `2026_12_28_000001`, `2026_12_29_000001`, `2026_1
 `2027_01_02_000001` and `2027_01_03_000001`. The first fails, changing nothing, if a request holds money in
 another currency or a quantity that is not a number. Do not roll them back once accounts are in use: that deletes them. The third
 refuses to be rolled back while there are reversals of any organization. `2026_12_31_000004` refuses, before anything is changed, while
-there is a setup, a cheque or a reversal with a kind, and the last three while any closing has recorded what it covered.
+there is a setup, a cheque or a reversal with a kind, and the last three while any closing has recorded what it covered
+or the timezone of an organization was changed so that the day of an earlier reversal would be lost (the last two).
 The last one also refuses once there is an account for vouchers. `2027_01_02_000001` works out the days of earlier reversals, with the organization's
 present timezone, and `2027_01_03_000001` marks all earlier deliveries as made before vouchers had accounts. Nothing else about existing
 deliveries changes, and no migration sets an organization up.

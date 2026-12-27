@@ -93,7 +93,7 @@ class VoucherTest extends PaymentTestCase
 
     public function test_vouchers_from_before_the_start_come_back_as_income_in_vouchers(): void
     {
-        [$first, $second, $counted] = array_map(fn ($amount) => $this->hand($amount, null, ['distributed_on' => '2026-06-17']), [10, 20, 30]);
+        [$first, $second, $counted, $kept] = array_map(fn ($amount) => $this->hand($amount, null, ['distributed_on' => '2026-06-17']), [10, 20, 30, 40]);
         $this->begin();
         $box = $this->account('BOX');
         $this->assertSame('not_recorded', $this->fresh($first)->payment_status);
@@ -106,7 +106,9 @@ class VoucherTest extends PaymentTestCase
         $this->takeBack($counted, ['kind' => 'refund', 'returned_on' => '2026-06-17']);
         $this->assertSame([1000, 0], [$this->balance($this->vouchers), $this->balance($box)]);
         $report = $this->report('assistance-payments', ['from' => '2026-06-17']);
-        $this->assertSame(['10.00', '0.00', '0.00'], [$report['returned_from_before_start'], $report['vouchers']['total'], $report['not_recorded']['total']]);
+        $this->assertSame(['10.00', ['0.00', '0.00', '0.00'], ['100.00', '60.00', '40.00']], [$report['returned_from_before_start'], array_values($report['vouchers']), array_values($report['not_recorded'])]);
+        $this->assertSame('not_recorded', $this->fresh($kept)->payment_status);
+        $this->assertSame(['not_recorded'], array_values(array_unique(array_column($report['deliveries'], 'payment'))));
     }
 
     public function test_vouchers_handed_out_before_they_had_accounts_stay_as_they_are(): void
