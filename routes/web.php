@@ -170,6 +170,11 @@ Route::middleware('tenant')->group(function () {
         });
         Route::controller(FinancialDocumentController::class)->group(function () {
             Route::post('/financial-transactions/{transaction}/documents', 'store')->middleware('throttle:documents');
+            Route::get('/financial-transactions/{transaction}/documents', 'index')->middleware(['can:financial_transactions.view', 'can:financial_documents.view']);
+            // Authorized by the service, because refusals are recorded.
+            Route::get('/financial-documents/{document}/download', 'download')->whereUuid('document')->middleware('throttle:document-downloads');
+            Route::get('/financial-documents/{document}/history', 'history')->whereUuid('document')->middleware(['can:financial_transactions.view', 'can:financial_documents.view']);
+            Route::post('/financial-documents/{document}/sensitivity', 'sensitivity')->whereUuid('document');
             Route::get('/financial-documents/scanning', 'scanning')->middleware('can:financial_documents.manage_rules');
         });
         Route::controller(FinancialSetupController::class)->prefix('/financial-setup')->group(function () {

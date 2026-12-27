@@ -3,16 +3,17 @@
 Receipts, invoices and other evidence for financial transactions. The approved design, with its reasons, is in
 [financial-documents-design.md](architecture/financial-documents-design.md). Code: `app/Domain/Documents`.
 
-**Files can be uploaded and are scanned (phases 6D.1 and 6D.2).** Nobody can open or accept a document yet, no transaction requires one, and **backups do not
-cover the files**. So do not let anyone upload real documents before 6D.5.
+**Files can be uploaded, are scanned, and can be downloaded (phases 6D.1 to 6D.3).** Nobody can accept a document as evidence yet, no transaction requires one, and
+**backups do not cover the files**. So do not let anyone upload real documents before 6D.5.
 
 | Built | Not built yet |
 |---|---|
-| Tables, isolation between organizations, permanent history | Lists, downloads, marking as ordinary (6D.3) |
-| Encrypted files outside the web root | Acceptance, rules, the check when posting, and their tables (6D.4) |
-| Uploading, with checks of the content | Removal, deletion on request, retention, backup and restore of files (6D.5) |
+| Tables, isolation between organizations, permanent history | Acceptance, rules, the check when posting, and their tables (6D.4) |
+| Encrypted files outside the web root | Removal, deletion on request, retention, backup and restore of files (6D.5) |
+| Uploading, with checks of the content | |
 | Scanning with ClamAV, through a database role that alone can save results | |
 | Removing leftovers, warnings | |
+| Lists, downloads, marking as ordinary, showing the history | |
 
 ## Three facts, kept apart
 
@@ -48,7 +49,7 @@ and access to one of the transaction's accounts. Drafts and posted transactions 
 | More than 30 attempts a minute by a person, or 600 saved an hour by an organization | Refused attempts do not count for the organization |
 | Everything, once the disk is 85% full | `DOCUMENTS_MAX_DISK_USAGE` |
 
-A PDF may still contain scripts, links or other files. Phase 6D.3 must therefore only offer it for download, never show it inside the application's pages.
+A PDF may still contain scripts, links or other files. So it is only offered for download, never shown inside the application's pages.
 
 ## Scanning
 
@@ -70,9 +71,35 @@ shows that it runs with the right settings, not that it finds every virus.** No 
 Organizations take turns, one file each, also from one run to the next.
 
 `GET /financial-documents/scanning` shows people with `financial_documents.manage_rules` and access to the whole organization how many files wait, whether one has
-waited for more than 15 minutes, how many were given up, and how many were infected. The security log says `document_scanner.unavailable` at most
+waited for more than 15 minutes, how many were given up, and how many were infected; and the last 50 that are blocked, with their transactions. The security log says `document_scanner.unavailable` at most
 every 15 minutes, only while files wait; `document_scanner.crashed` for anything unexpected; and `financial_document.contents_not_deleted` if an infected file
 could not be deleted. **Nobody gets a message**: there is no mail or notification in this system yet.
+
+## Lists and downloads
+
+| Request | Needs, besides access to one of the transaction's accounts |
+|---|---|
+| `GET /financial-transactions/{transaction}/documents` | `financial_transactions.view`, `financial_documents.view` |
+| `GET /financial-documents/{document}/download` | The same; `financial_documents.view_sensitive` for a sensitive one; and the state `clean` |
+| `GET /financial-documents/{document}/history` | The same as for the download, but in any state |
+| `POST /financial-documents/{document}/sensitivity` with `is_sensitive` | The first two, and `financial_documents.view_sensitive` |
+
+One account must open the transaction with all permissions: they are not added up from different branches.
+
+- **The list** shows all documents of a transaction, also those that this person cannot open: `state`, `can_download`, `is_sensitive`, and `is_added_after_closing` if the
+  day of the transaction was already closed when the document came. Without `view_sensitive`, names of files are left out, and a download is called `document-….pdf`.
+- **A download** is decrypted, and compared with the checksum of the upload, each time. It leaves only after its record is saved for good; if that fails, nothing is sent. It
+  is never shown as a page, nor kept by the browser or a shared cache. There are no links that work without signing in. At most 60 attempts a minute for each person.
+- **A copy that someone downloaded is outside our control.** The record says that a file was sent, not that it arrived or was read.
+- **Refused downloads** are recorded too, except if the document belongs to another organization: there it does not exist. A file that is missing or damaged gives an error, and
+  `financial_document.unreadable` in the security log.
+- **Sensitive** is every new document, even for its uploader. Someone else with `view_sensitive` can mark it as ordinary, but never for assistance or
+  money that came back from it. Anyone with `view_sensitive` can mark it as sensitive again. `document_sensitivity` shows what counts; new code must take it from there, not from the column
+  `documents.is_sensitive`, which only says how a document began.
+- **The history** shows people by ID, and the results of scans.
+
+**Found infected later:** nobody can open the file any more, administrators included, and the administrators' overview shows it with `was_clean`. The encrypted
+content is kept, which was approved as an exception to deleting infected files at once. Whoever downloaded it before is in the history; tell them.
 
 ## Leftover files
 
@@ -102,6 +129,9 @@ deleted by the application, and times are set by PostgreSQL.
 | A document belongs to one transaction, for good | Primary key, and a check at the commit |
 | At most ten for a transaction, also at the same moment | Trigger with a lock |
 | New documents are sensitive | Default that the application cannot choose |
+| Only a clean document has a record of a download | Trigger. The application sends a file only after that record is saved |
+| Nobody marks their own document as ordinary, and nobody one for assistance | Trigger |
+| Which mark counts, also of two at the same moment | Trigger with a lock, and one view |
 | Posted transactions stay as they are | Nothing is added to `financial_transactions` |
 | No rollback once there is a document | The migration's `down()` |
 
@@ -143,7 +173,8 @@ GRANT CONNECT ON DATABASE charity TO charity_scanner;
 If the role has another name, set `DB_SCANNER_USERNAME` where migrations are run.
 
 **2. Migrate and seed the permissions**, as in the [instructions for finance](finance.md#milestone-6-deployment-instructions). `2027_01_04_000001_create_document_tables`
-changes no existing table. `2027_01_05_000001_let_the_scanner_find_tenants` adds only a function.
+changes no existing table. `2027_01_05_000001_let_the_scanner_find_tenants` adds only a function,
+and `2027_01_06_000001_open_documents` a view and two triggers. The code of 6D.3 needs it: with the older database, uploads and lists fail.
 
 **3. Verify.** The query returns 4 rows, all `t`:
 

@@ -194,7 +194,7 @@ class DocumentUploadTest extends FinanceTestCase
     public function test_administrators_see_whether_files_wait_in_vain(): void
     {
         $status = fn () => $this->send($this->admin, 'GET', '/financial-documents/scanning')->assertOk();
-        $status()->assertExactJson(['waiting' => 0, 'waiting_since' => null, 'is_delayed' => false, 'gave_up' => 0, 'infected' => 0]);
+        $status()->assertExactJson(['waiting' => 0, 'waiting_since' => null, 'is_delayed' => false, 'gave_up' => 0, 'infected' => 0, 'blocked' => []]);
         $id = $this->upload()->assertCreated()->json('id');
         $status()->assertJson(['waiting' => 1, 'is_delayed' => false]);
 

@@ -30,8 +30,6 @@ class DocumentService
 
     public const UPLOAD = 'financial_documents.upload';
 
-    public const VIEW_SENSITIVE = 'financial_documents.view_sensitive';
-
     private const MAX_PER_TRANSACTION = 10;
 
     /** So that no organization fills the disk or the scanner's queue. */

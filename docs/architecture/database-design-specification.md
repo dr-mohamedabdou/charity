@@ -209,7 +209,7 @@ These are operational account movements, **not double-entry journal lines**. Pos
 - `documents`: tenant, storage, name of the encryption key, original filename, MIME type, size, SHA-256, uploader, sensitive or not, time. Never changed or deleted by the application.
 - `document_scans`: results of virus scans, written only by the role `charity_scanner`. The view `document_states` shows what they say together.
 - `financial_transaction_documents`: the one transaction that a document belongs to; at most ten each. Other entities get link tables of their own.
-- `document_events`: who did what with a document.
+- `document_events`: who did what with a document: uploads, downloads, refused downloads, and whether it is sensitive, which the view `document_sensitivity` shows.
 - Decided, not built yet: decisions on evidence, rules and checks when posting ([design](financial-documents-design.md)).
 - `audit_logs`: tenant, actor, action, subject type/id, redacted old/new JSON, IP/user-agent, occurrence time.
 

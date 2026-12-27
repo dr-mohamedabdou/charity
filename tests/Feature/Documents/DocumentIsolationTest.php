@@ -52,7 +52,7 @@ class DocumentIsolationTest extends FinanceTestCase
 
     public function test_rows_are_visible_only_to_their_tenant(): void
     {
-        foreach (['pgsql' => [...self::TABLES, 'document_states'], 'pgsql_scanner' => ['document_scans', 'documents', 'document_states']] as $connection => $tables) {
+        foreach (['pgsql' => [...self::TABLES, 'document_states', 'document_sensitivity'], 'pgsql_scanner' => ['document_scans', 'documents', 'document_states']] as $connection => $tables) {
             foreach ($tables as $table) {
                 foreach ([$this->tenantA, $this->tenantB] as $tenant) {
                     $this->assertSame([$tenant->id], $this->as($connection, $tenant, fn ($db) => $db->table($table)->pluck('tenant_id')->all()), $table);
@@ -64,7 +64,9 @@ class DocumentIsolationTest extends FinanceTestCase
 
     public function test_the_view_uses_the_readers_rights(): void
     {
-        $this->assertStringContainsString('security_invoker=true', DB::scalar("select reloptions::text from pg_class where relname = 'document_states'"));
+        foreach (['document_states', 'document_sensitivity'] as $view) {
+            $this->assertStringContainsString('security_invoker=true', DB::scalar('select reloptions::text from pg_class where relname = ?', [$view]));
+        }
     }
 
     public function test_another_tenants_rows_and_references_are_refused(): void
@@ -275,6 +277,8 @@ class DocumentIsolationTest extends FinanceTestCase
     {
         $migration = require database_path(self::MIGRATION);
         $undo = fn (Closure $then) => $this->asOwner(function () use ($migration, $then) {
+            // Its view reads these tables.
+            (require database_path('migrations/2027_01_06_000001_open_documents.php'))->down();
             $migration->down();
             $then();
         });

@@ -80,7 +80,7 @@ photo stay in it. That is one reason why files are only downloaded, not shown in
 |---|---|---|---|
 | Waiting | Uploaded, not yet scanned | No | Scanned within about a minute |
 | Clean | Nothing found, by a scanner with current signatures | Opened: yes. Accepted: by a person | |
-| Infected | Something found | No, by nobody | The bytes are deleted at once. Uploader, time, checksum and finding stay. The administrator is told |
+| Infected | Something found | No, by nobody | The bytes are deleted at once, unless the file was clean before (D5). Uploader, time, checksum and finding stay. The administrator is told |
 | Not scannable | Damaged, encrypted or over a scanner limit | No | Bytes deleted after 7 days; the uploader can send another file |
 | Failed | Error or timeout | No | Tried again 5 times over a day, then an administrator must act |
 | Scanner unavailable | Down, or signatures older than 3 days | No | Files stay waiting, and administrators see a warning. **Never treated as clean** |
@@ -319,7 +319,7 @@ protects them.
 | **D2** | Encrypt files in the application as well as the disk? | Yes, with a tested second copy of the key |
 | **D3** | Which files? | PDF, JPEG, PNG; 10 MB each; 10 per transaction |
 | **D4** | How are files scanned? | ClamAV on the server with its own database role; no scan, no access |
-| **D5** | What happens to infected files? | Delete the bytes at once, keep the record |
+| **D5** | What happens to infected files? | Delete the bytes at once, keep the record. Approved with 6D.3: a file that was clean before is blocked, but its bytes are kept |
 | **D6** | Who accepts? | Neither the uploader nor the recorder. The poster may |
 | **D7** | Are documents sensitive by default? | Yes. Always for assistance |
 | **D8** | Can a transaction be posted without required evidence? | Not in "before posting", without exceptions. "Follow up" allows it and lists it |

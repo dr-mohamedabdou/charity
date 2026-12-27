@@ -5,6 +5,7 @@ namespace Tests\Feature\Finance;
 use App\Domain\Finance\Services\AccountService;
 use App\Domain\Finance\Services\CategoryService;
 use App\Domain\Identity\PermissionCatalogue;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /** Permissions, branches and assignments through the real routes. */
@@ -233,6 +234,7 @@ class FinanceAccessTest extends FinanceTestCase
         $other = $this->account('ROUTES2');
         $income = $this->draft(null, $other, 5);
         $this->postDirectly($income);
+        $document = '/financial-documents/'.$this->document(Str::afterLast($transaction, '/'));
         $manage = ['financial_accounts.manage'];
         $period = '?from=2026-06-01&to=2026-06-15';
         $view = ['financial_transactions.view'];
@@ -273,7 +275,25 @@ class FinanceAccessTest extends FinanceTestCase
             [$post, 'POST', "{$transaction}/cancel", []],
             // Refused with only one of the two in DocumentUploadTest.
             [[...$view, 'financial_documents.upload'], 'POST', "{$transaction}/documents", []],
+            // With only some of them in DocumentAccessTest.
+            [[...$view, 'financial_documents.view'], 'GET', "{$transaction}/documents", []],
+            [[...$view, 'financial_documents.view', 'financial_documents.view_sensitive'], 'GET', "{$document}/download", []],
+            [[...$view, 'financial_documents.view', 'financial_documents.view_sensitive'], 'GET', "{$document}/history", []],
+            [[...$view, 'financial_documents.view', 'financial_documents.view_sensitive'], 'POST', "{$document}/sensitivity", ['is_sensitive' => true]],
             [['financial_documents.manage_rules'], 'GET', '/financial-documents/scanning', []],
         ];
+    }
+
+    /** Its record only, without a file. */
+    private function document(string $transaction): string
+    {
+        return $this->withDatabaseTenant($this->tenantA, function () use ($transaction) {
+            [$own, $id] = [['tenant_id' => $this->tenantA->id], (string) Str::uuid()];
+            DB::table('documents')->insert([...$own, 'id' => $id, 'storage' => 'local', 'encryption_key' => 'test', 'original_name' => 'x.pdf', 'mime_type' => 'application/pdf',
+                'size_bytes' => 5, 'sha256' => str_repeat('a', 64), 'client_reference' => (string) Str::uuid(), 'uploaded_by_user_id' => $this->admin->id]);
+            DB::table('financial_transaction_documents')->insert([...$own, 'document_id' => $id, 'financial_transaction_id' => $transaction]);
+
+            return $id;
+        });
     }
 }

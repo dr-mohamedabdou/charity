@@ -91,7 +91,11 @@ were built last.
 - Whether a file is clean is worked out by one view, not stored, so that it cannot disagree with the scans.
 - Documents, 6D.2: scanning runs as a command every minute, not as a queued job, because no queue worker exists and a missed run is simply made up for.
 - A file that turns out to be infected only later is blocked but kept, encrypted. The design said only "deleted at once" for infected files; this one may be the evidence for a posted
-  transaction, and signatures are sometimes wrong. Deleting it needs two people, like all deletion (6D.5).
+  transaction, and signatures are sometimes wrong. Approved with 6D.3. Deleting it needs two people, like all deletion (6D.5).
 - A file that had a record is marked by its permissions instead of in a list, because the mark must survive when the database, or a list beside it, is an older copy.
 - Our checks do not open files. Tools that unpack images and PDFs have weaknesses of their own, and ClamAV does it in a process of its own.
+- Documents, 6D.3: a refused download is answered with a response instead of an exception, because an exception undoes the transaction and with it the record of the refusal.
+- Downloads are sent in one piece, not streamed: a stream would begin before the record of the download is committed. Files have at most 10 MB.
+- Whether a document is sensitive is worked out from its history, not changed in the document, so that it stays certain who decided it.
+- The uploader cannot mark their own document as ordinary, as the design says; PostgreSQL enforces it, like the rule for assistance.
 - The tables for acceptance and rules wait for 6D.4. Until then they would be open to writing without what protects them.

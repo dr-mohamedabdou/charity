@@ -206,7 +206,7 @@ class BeforeSetupTest extends PaymentTestCase
             $before = $read();
             $this->assertCount(4, $before[1]);
             $migrations = array_map(fn ($path) => require $path, [...glob(database_path('migrations/2026_12_31_*.php')), ...glob(database_path('migrations/2027_*.php'))]);
-            $this->assertCount(9, $migrations);
+            $this->assertCount(10, $migrations);
             array_map(fn ($migration) => $migration->down(), array_reverse($migrations));
             $this->assertEquals($before, $read());
             array_map(fn ($migration) => $migration->up(), $migrations);
