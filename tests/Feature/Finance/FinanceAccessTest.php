@@ -61,6 +61,8 @@ class FinanceAccessTest extends FinanceTestCase
             $response = $this->actingAs($administrator)->json($method, 'http://charity-b.charity.test'.$path, $data);
             if (preg_match('/[0-9a-f-]{36}/', $path)) {
                 $this->assertSame(404, $response->status(), "{$method} {$path}");
+            } elseif ($path === '/financial-documents/scanning') {
+                $response->assertOk()->assertJson(['waiting' => 0, 'infected' => 0]);
             } elseif ($method === 'GET') {
                 $this->assertSame([], $response->assertOk()->json('data') ?? $response->json('accounts') ?? $response->json('branches') ?? $response->json());
             }
@@ -269,6 +271,9 @@ class FinanceAccessTest extends FinanceTestCase
             [$manage, 'PATCH', $transaction, $opening],
             [$post, 'POST', "{$transaction}/post", ['version' => 1]],
             [$post, 'POST', "{$transaction}/cancel", []],
+            // Refused with only one of the two in DocumentUploadTest.
+            [[...$view, 'financial_documents.upload'], 'POST', "{$transaction}/documents", []],
+            [['financial_documents.manage_rules'], 'GET', '/financial-documents/scanning', []],
         ];
     }
 }

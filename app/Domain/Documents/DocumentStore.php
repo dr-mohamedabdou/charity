@@ -63,14 +63,77 @@ class DocumentStore
         return $contents;
     }
 
-    /** Whole and on the disk itself before it returns: the record that follows would survive a power failure, so the file must too. */
-    private function save(string $path, string $bytes): void
+    /** Whether there was a file. */
+    public function delete(string $tenantId, string $documentId): bool
     {
-        $directory = dirname($path);
+        $path = $this->path($tenantId, $documentId);
 
+        if (! is_file($path)) {
+            return false;
+        }
+
+        if (! unlink($path)) {
+            throw new RuntimeException("The file of document {$documentId} could not be deleted.");
+        }
+
+        return true;
+    }
+
+    /** PostgreSQL may share the disk, and must never run out of room because of documents. */
+    public function hasRoom(int $bytes): bool
+    {
+        $root = $this->root();
+
+        return (disk_total_space($root) - disk_free_space($root) + $bytes) / disk_total_space($root) <= config('documents.max_disk_usage') / 100;
+    }
+
+    /** @return list<array{string, string}> Tenant and document of each file last changed before this time. */
+    public function filesOlderThan(int $timestamp): array
+    {
+        $files = [];
+
+        foreach (glob($this->root().'/*/*') ?: [] as $path) {
+            [$tenant, $document] = [basename(dirname($path)), basename($path)];
+
+            if (Str::isUuid($tenant) && Str::isUuid($document) && is_file($path) && filemtime($path) < $timestamp) {
+                $files[] = [$tenant, $document];
+            }
+        }
+
+        return $files;
+    }
+
+    public function rememberDatabase(string $identity): void
+    {
+        file_put_contents($this->root().'/.database', $identity, LOCK_EX);
+    }
+
+    public function rememberedDatabase(): ?string
+    {
+        $path = $this->root().'/.database';
+
+        return is_file($path) ? file_get_contents($path) : null;
+    }
+
+    private function root(): string
+    {
+        $root = Storage::disk(self::DISK)->path('');
+        $this->ensureFolder($root);
+
+        return rtrim($root, '/');
+    }
+
+    private function ensureFolder(string $directory): void
+    {
         if (! is_dir($directory) && ! @mkdir($directory, 0700, true) && ! is_dir($directory)) {
             throw new RuntimeException('The folder for documents cannot be created.');
         }
+    }
+
+    /** Whole and on the disk itself before it returns: the record that follows would survive a power failure, so the file must too. */
+    private function save(string $path, string $bytes): void
+    {
+        $this->ensureFolder(dirname($path));
 
         // "x" fails if there is a file already.
         $file = @fopen($path, 'xb');

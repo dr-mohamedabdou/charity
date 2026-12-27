@@ -3,16 +3,16 @@
 Receipts, invoices and other evidence for financial transactions. The approved design, with its reasons, is in
 [financial-documents-design.md](architecture/financial-documents-design.md). Code: `app/Domain/Documents`.
 
-**Only the foundation exists (phase 6D.1).** Nobody can upload, open or accept a document yet, no scanner runs, and no transaction
-requires one.
+**Files can be uploaded and are scanned (phases 6D.1 and 6D.2).** Nobody can open or accept a document yet, no transaction requires one, and **backups do not
+cover the files**. So do not let anyone upload real documents before 6D.5.
 
 | Built | Not built yet |
 |---|---|
-| Tables, isolation between organizations, permanent history | Uploading, and the checks of a file's content (6D.2) |
-| A database role that alone can save the result of a scan | The scanner itself (6D.2) |
-| Encrypted files outside the web root | Lists, downloads, marking as ordinary (6D.3) |
-| Six permissions, which nothing checks yet | Acceptance, rules, the check when posting, and their tables (6D.4) |
-| | Removal, deletion, retention, backup and restore of files (6D.5) |
+| Tables, isolation between organizations, permanent history | Lists, downloads, marking as ordinary (6D.3) |
+| Encrypted files outside the web root | Acceptance, rules, the check when posting, and their tables (6D.4) |
+| Uploading, with checks of the content | Removal, deletion on request, retention, backup and restore of files (6D.5) |
+| Scanning with ClamAV, through a database role that alone can save results | |
+| Removing leftovers, warnings | |
 
 ## Three facts, kept apart
 
@@ -29,6 +29,54 @@ and "clean" says only that a scanner found nothing it knows.
 
 New code must take the state from `document_states` and allow only `clean`.
 
+## Uploading
+
+`POST /financial-transactions/{transaction}/documents` with `file` and `client_reference`. It needs `financial_transactions.view` and `financial_documents.upload`,
+and access to one of the transaction's accounts. Drafts and posted transactions accept documents, cancelled ones do not. The name of the file is returned only with
+`financial_documents.view_sensitive`.
+
+`FileInspector` decides from the bytes. The ending of the name must fit, and what the browser says is ignored.
+
+| Refused | How it is noticed |
+|---|---|
+| Everything but PDF, JPEG and PNG | The first bytes |
+| Incomplete and damaged images | The parts of the file are followed to its end; PNG also has checksums |
+| Images over 100 million pixels | The size in the header. Nothing is unpacked |
+| Incomplete PDFs | The end is missing. **Damage in the middle is not noticed** |
+| PDFs with a password or restrictions | They have an entry `/Encrypt` |
+| More than 10 MB, ten for a transaction, 30 a minute for a person, 600 an hour for an organization | Before anything is saved |
+| Everything, once the disk is 85% full | `DOCUMENTS_MAX_DISK_USAGE` |
+
+A PDF may still contain scripts, links or other files. Phase 6D.3 must therefore only offer it for download, never show it inside the application's pages.
+
+## Scanning
+
+`php artisan documents:scan` hands waiting files to ClamAV's daemon over a socket on the same server. It uses only the role `charity_scanner`.
+
+| What happens | Then |
+|---|---|
+| Nothing found | `clean` |
+| Something found | `infected`. The file is deleted at once; the record stays, with what was found |
+| Something found **later**, in a file that was clean before | `infected`, so blocked. The encrypted file **is kept**: it may be evidence, and the finding may be wrong |
+| Encrypted, or beyond a limit of ClamAV | `unscannable`. The file is deleted after 7 days if it never was clean |
+| No answer about this file, or the file cannot be read | `failed`. Four more attempts within a day, then only with `--again` |
+| ClamAV is off, its signatures are missing or almost 3 days old, or its settings hide something | Nothing is recorded, and files keep waiting |
+
+Before trusting it, each run that has work gives ClamAV three harmless files: the EICAR test file, an encrypted PDF, and one that unpacks to 30 MB. **This
+shows that it runs with the right settings, not that it finds every virus.** No scanner does.
+
+`GET /financial-documents/scanning` shows people with `financial_documents.manage_rules` and access to the whole organization how many files wait, whether one has
+waited for more than 15 minutes, how many were given up, and how many were infected. The security log says `document_scanner.unavailable` at most
+every 15 minutes, only while files wait. **Nobody gets a message**: there is no mail or notification in this system yet.
+
+## Leftover files
+
+If an upload fails between saving the file and its record, the file is removed; if the server stops just then, it stays. `php artisan documents:clean-up`
+deletes files that are more than a day old and have no record.
+
+After going back to a backup, files uploaded since then look just like that. So the command does nothing until someone confirms, with
+`--accept-database`, that the files belong to the present database, and again whenever the database is another one. It also stops if more than 100 files have no record.
+
 ## Enforced by PostgreSQL
 
 Row-level security is forced on `documents`, `document_scans`, `financial_transaction_documents` and `document_events`. No row can be changed or
@@ -37,9 +85,9 @@ deleted by the application, and times are set by PostgreSQL.
 | Rule | By |
 |---|---|
 | The application cannot save the result of a scan | Only `charity_scanner` has the privilege, and the application's role cannot become it |
-| The scanner sees neither file names nor who uploaded, and no other table | Privileges for single columns |
+| The scanner sees neither file names nor who uploaded, and of other tables only the IDs of organizations | Privileges for single columns, and one function |
 | A result belongs to exactly the uploaded bytes | Foreign key that includes the SHA-256 |
-| PDF, JPEG or PNG, up to 10 MB; no path in the name | Constraints. They check what is recorded, **not** the file itself: that is part of 6D.2 |
+| PDF, JPEG or PNG, up to 10 MB; no path in the name | Constraints. They check what is recorded, **not** the file itself: `FileInspector` does that |
 | A document belongs to one transaction, for good | Primary key, and a check at the commit |
 | At most ten for a transaction, also at the same moment | Trigger with a lock |
 | New documents are sensitive | Default that the application cannot choose |
@@ -83,7 +131,7 @@ GRANT CONNECT ON DATABASE charity TO charity_scanner;
 If the role has another name, set `DB_SCANNER_USERNAME` where migrations are run.
 
 **2. Migrate and seed the permissions**, as in the [instructions for finance](finance.md#milestone-6-deployment-instructions). `2027_01_04_000001_create_document_tables`
-changes no existing table.
+changes no existing table. `2027_01_05_000001_let_the_scanner_find_tenants` adds only a function.
 
 **3. Verify.** The query returns 4 rows, all `t`:
 
@@ -92,11 +140,100 @@ SELECT relname, relrowsecurity AND relforcerowsecurity AS isolated FROM pg_class
 WHERE relkind = 'r' AND relname IN ('documents', 'document_scans', 'document_events', 'financial_transaction_documents');
 ```
 
-`DB_SCANNER_PASSWORD` and `DOCUMENTS_KEY` are not needed until files can be uploaded. Do not put the scanner's password on web servers.
+**4. The key and the folder.** Put `DOCUMENTS_KEY` ([above](#the-key)) and `DOCUMENTS_ROOT` into `.env`. The folder must belong to the application's user of
+the operating system, `www-data` in what follows:
 
-After [going back to a backup](assistance.md#going-back-to-a-backup), files are not covered yet. That guide must be extended in 6D.5, **before** anyone
-uploads real documents.
+```bash
+install -d -o www-data -g www-data -m 700 /var/lib/charity/documents
+```
+
+**5. The size of uploads.** In PHP's settings for the web server `upload_max_filesize = 11M` and `post_max_size = 12M`, and in nginx `client_max_body_size 12m`. PHP's
+default is 2 MB.
+
+**6. ClamAV.** It needs about 3 GiB of memory of its own. On Ubuntu:
+
+```bash
+apt-get install clamav-daemon clamav-freshclam
+```
+
+Add these to `/etc/clamav/clamd.conf`, or change them if they are there. Without the first two, ClamAV calls files clean that it could not look into:
+
+```
+AlertEncrypted yes
+AlertExceedsMax yes
+StreamMaxLength 25M
+MaxFileSize 25M
+MaxScanSize 100M
+```
+
+There must be no line `TCPSocket`: anyone who reaches the port could use or stop the scanner. Then `systemctl restart clamav-daemon`. `freshclam` must be able to
+reach `database.clamav.net` every day. The server's clock should use UTC; otherwise the age of the signatures is wrong by the difference.
+
+**7. The scanner's password** goes into `/etc/charity/scanner.env`, owned by root with mode 600, **not** into `.env`:
+
+```
+DB_SCANNER_PASSWORD=...
+APP_CONFIG_CACHE=/etc/charity/no-cached-configuration.php
+```
+
+The second line is needed because `php artisan config:cache` would otherwise hide the password from the command. The file that it names must not exist. Never run `config:cache` with
+the password set.
+
+**8. Run the commands** with systemd, which reads that file as root and starts them as `www-data`. `/etc/systemd/system/charity-documents@.service`:
+
+```ini
+[Unit]
+Description=Charity documents: %i
+
+[Service]
+Type=oneshot
+User=www-data
+WorkingDirectory=/srv/charity
+EnvironmentFile=/etc/charity/scanner.env
+ExecStart=/usr/bin/php artisan documents:%i
+```
+
+For the nightly second scan, `/etc/systemd/system/charity-documents-recent.service` is the same with `documents:scan --recent` at the end. Then three timers, each with its own time and unit:
+
+| File in `/etc/systemd/system` | `OnCalendar=` | `Unit=` |
+|---|---|---|
+| `charity-documents-scan.timer` | `*-*-* *:*:00` | `charity-documents@scan.service` |
+| `charity-documents-recent.timer` | `*-*-* 01:30:00` | `charity-documents-recent.service` |
+| `charity-documents-clean-up.timer` | `*-*-* 04:30:00` | `charity-documents@clean-up.service` |
+
+```ini
+[Timer]
+OnCalendar=*-*-* *:*:00
+Unit=charity-documents@scan.service
+
+[Install]
+WantedBy=timers.target
+```
+
+**9. Verify**, then confirm once that the files belong to this database, and start the timers:
+
+```bash
+systemd-run --pipe --wait -p User=www-data -p WorkingDirectory=/srv/charity -p EnvironmentFile=/etc/charity/scanner.env php artisan documents:scan --check
+```
+
+```bash
+systemd-run --pipe --wait -p User=www-data -p WorkingDirectory=/srv/charity -p EnvironmentFile=/etc/charity/scanner.env php artisan documents:clean-up --accept-database
+```
+
+```bash
+systemctl daemon-reload && systemctl enable --now charity-documents-scan.timer charity-documents-recent.timer charity-documents-clean-up.timer
+```
+
+Keep the password only on the server that scans. Someone who can run programs as `www-data` there can still read it from the running command, so it stops
+mistakes and SQL injection, not an intruder on that server.
+
+## After going back to a backup
+
+[That guide](assistance.md#going-back-to-a-backup) does not cover files yet, and must be extended in 6D.5, **before** anyone uploads real documents. Stop the three
+timers before restoring. Do not use `--accept-database` afterwards until the files were compared with the records: what is deleted then is gone.
 
 ## Tests
 
-`tests/Feature/Documents`, as the application's and the scanner's roles. They need `DB_SCANNER_PASSWORD` in `.env`.
+`tests/Feature/Documents`, as the application's and the scanner's roles. They need `DB_SCANNER_PASSWORD` in `.env` of the
+development machine. `ClamAvTest` uses ClamAV itself with a single signature, that of the EICAR test file, and skips that part where it is not installed. ClamAV shows a date only
+for official signatures, so the date is tested with a replacement.

@@ -17,7 +17,7 @@ reversals, 6C.0 closing of books, 6C.1 setup and payments of assistance, 6C.2 re
 | Deliveries dated in closed books? | Refused |
 | Foreign currency? | Later; accounts are in the organization's currency |
 | Must an organization use finance? | No, but once set up, every delivery of money needs a payment |
-| Documents? | Last, in 6D. [Design](../architecture/financial-documents-design.md) approved 2026-12-27; [built so far](../documents.md): the foundation, 6D.1 |
+| Documents? | Last, in 6D. [Design](../architecture/financial-documents-design.md) approved 2026-12-27; [built so far](../documents.md): 6D.1 and 6D.2, uploading and scanning |
 | Separate lines and expenses tables? | No; one row per transaction, so a transfer cannot be half saved |
 
 ## Scope change: closing of books moved from 6B to 6C
@@ -89,4 +89,8 @@ were built last.
 - What an account manager typed as an account number is shortened in the account's history as well.
 - Documents, 6D.1: the scanner has its own database role, so that neither a mistake in the application nor SQL injection can call a file clean.
 - Whether a file is clean is worked out by one view, not stored, so that it cannot disagree with the scans.
+- Documents, 6D.2: scanning runs as a command every minute, not as a queued job, because no queue worker exists and a missed run is simply made up for.
+- A file that turns out to be infected only later is blocked but kept, encrypted. The design said only "deleted at once" for infected files; this one may be the evidence for a posted
+  transaction, and signatures are sometimes wrong. Deleting it needs two people, like all deletion (6D.5).
+- Our checks do not open files. Tools that unpack images and PDFs have weaknesses of their own, and ClamAV does it in a process of its own.
 - The tables for acceptance and rules wait for 6D.4. Until then they would be open to writing without what protects them.

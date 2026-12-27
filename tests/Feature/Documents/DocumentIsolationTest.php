@@ -143,6 +143,14 @@ class DocumentIsolationTest extends FinanceTestCase
         ], array_map(fn ($row) => array_values((array) $row), $granted));
         $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->as('pgsql_scanner', $this->tenantA, fn ($db) => $db->table('documents')->pluck('original_name')));
         $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => DB::connection('pgsql_scanner')->select("select * from resolve_tenant_by_slug('charity-a')"));
+
+        // Functions that act with the owner's rights: one, which tells nothing but IDs. The application may not even call that.
+        $callable = fn (string $connection) => array_column(DB::connection($connection)->select("select proname from pg_proc
+            where pronamespace = 'public'::regnamespace and prosecdef and has_function_privilege(oid, 'EXECUTE') order by proname"), 'proname');
+        $this->assertSame(['list_tenants_for_scanning'], $callable('pgsql_scanner'));
+        $this->assertNotContains('list_tenants_for_scanning', $callable('pgsql'));
+        $ids = [$this->tenantA->id, $this->tenantB->id];
+        $this->assertEqualsCanonicalizing($ids, array_intersect(array_column(DB::connection('pgsql_scanner')->select('select id from list_tenants_for_scanning() as id'), 'id'), $ids));
     }
 
     public function test_the_state_follows_from_the_scans(): void

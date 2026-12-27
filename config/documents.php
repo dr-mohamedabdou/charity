@@ -12,4 +12,10 @@ return [
 
     'previous_keys' => env('DOCUMENTS_PREVIOUS_KEYS', ''),
 
+    // No uploads beyond this share of the disk, in percent.
+    'max_disk_usage' => (int) env('DOCUMENTS_MAX_DISK_USAGE', 85),
+
+    // The local socket of ClamAV's daemon.
+    'clamav_socket' => env('CLAMAV_SOCKET', '/var/run/clamav/clamd.ctl'),
+
 ];

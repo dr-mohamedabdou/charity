@@ -11,6 +11,7 @@ use App\Http\Controllers\Beneficiaries\FamilyMembershipController;
 use App\Http\Controllers\Finance\FinancialAccountController;
 use App\Http\Controllers\Finance\FinancialCategoryController;
 use App\Http\Controllers\Finance\FinancialClosingController;
+use App\Http\Controllers\Finance\FinancialDocumentController;
 use App\Http\Controllers\Finance\FinancialReportController;
 use App\Http\Controllers\Finance\FinancialSetupController;
 use App\Http\Controllers\Finance\FinancialTransactionController;
@@ -166,6 +167,10 @@ Route::middleware('tenant')->group(function () {
             Route::post('/{transaction}/post', 'post');
             Route::post('/{transaction}/reverse', 'reverse');
             Route::post('/{transaction}/cancel', 'cancel');
+        });
+        Route::controller(FinancialDocumentController::class)->group(function () {
+            Route::post('/financial-transactions/{transaction}/documents', 'store')->middleware('throttle:documents');
+            Route::get('/financial-documents/scanning', 'scanning')->middleware('can:financial_documents.manage_rules');
         });
         Route::controller(FinancialSetupController::class)->prefix('/financial-setup')->group(function () {
             Route::get('/', 'show');
