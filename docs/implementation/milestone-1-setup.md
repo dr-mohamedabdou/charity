@@ -8,6 +8,14 @@
 | Composer | 2.x |
 | PostgreSQL | 15 or later (tested on 16.16). Before 15, any role can create tables in the `public` schema |
 
+**The databases must use UTF-8.** Otherwise Arabic text cannot be saved. New databases take the encoding of the server, so check it before step 3 below. This must show `UTF8`:
+
+```bash
+psql -U postgres -h 127.0.0.1 -Atc "SELECT pg_encoding_to_char(encoding) FROM pg_database WHERE datname = 'template1'"
+```
+
+If it does not, create the PostgreSQL server (cluster) again with UTF-8, as long as it is empty. Nothing in the application checks this.
+
 No PostgreSQL extensions are needed. SQLite and MySQL are not supported, because neither has
 row-level security.
 
