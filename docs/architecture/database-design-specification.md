@@ -69,6 +69,8 @@ Tables:
 - `role_permissions`: role-to-permission mapping.
 - `user_roles`: user-to-role mapping.
 - `user_branch_access`: branch grants. No grants means no branch access; reaching every branch needs the explicit `organization_wide_access` flag.
+- `user_passwords`: the password hash of each user, one row each, kept by a trigger. The application role has no access.
+- `user_sign_ins`: person, SHA-256 of a random secret (unique), start, end after 12 hours at most, and when it was ended. The application role has no access; `current_actor()` tells who is signed in.
 
 Implemented in Milestone 2: see `docs/iam-architecture.md` and `docs/authorization-model.md`.
 

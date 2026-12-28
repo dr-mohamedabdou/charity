@@ -42,7 +42,7 @@ class RowLevelSecurityTest extends TenancyTestCase
             'beneficiary_contacts', 'branches', 'document_erasures', 'document_events', 'document_keeping_steps', 'document_scans', 'documents', 'eligibility_history', 'families', 'family_members',
             'financial_account_assignments', 'financial_account_events', 'financial_accounts', 'financial_categories', 'financial_closings', 'financial_document_decisions', 'financial_document_holds', 'financial_document_periods', 'financial_document_rules', 'financial_evidence_checks', 'financial_setups', 'financial_transaction_documents', 'financial_transactions', 'permissions',
             'role_permissions', 'roles', 'social_assessments', 'tenant_settings', 'tenants', 'user_branch_access',
-            'user_roles', 'users',
+            'user_passwords', 'user_roles', 'user_sign_ins', 'users',
         ], array_column($tables, 'relname'));
 
         foreach ($tables as $table) {

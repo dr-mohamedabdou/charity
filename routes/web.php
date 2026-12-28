@@ -24,11 +24,11 @@ use App\Http\Controllers\SocialAssessment\SocialAssessmentController;
 use Illuminate\Support\Facades\Route;
 
 // Every tenant-facing route needs 'tenant'. Protected ones also need 'auth' and
-// 'auth.session', which ends sessions opened before a password change.
+// 'signed-in', which tells PostgreSQL who is acting.
 Route::middleware('tenant')->group(function () {
     Route::post('/login', [SessionController::class, 'store'])->middleware('throttle:login')->name('login');
 
-    Route::middleware(['auth', 'auth.session'])->group(function () {
+    Route::middleware(['auth', 'signed-in'])->group(function () {
         Route::get('/me', [SessionController::class, 'show']);
         Route::post('/logout', [SessionController::class, 'destroy']);
 
@@ -217,7 +217,7 @@ Route::middleware('tenant')->group(function () {
 });
 
 // Read-only, and from one moment: a report asks several questions whose answers must fit together.
-Route::middleware(['tenant:snapshot', 'auth', 'auth.session'])->controller(FinancialReportController::class)->group(function () {
+Route::middleware(['tenant:snapshot', 'auth', 'signed-in'])->controller(FinancialReportController::class)->group(function () {
     Route::get('/financial-accounts/{account}/statement', 'statement');
     Route::get('/financial-reports/balances', 'balances');
     Route::get('/financial-reports/income', 'income');

@@ -5,6 +5,10 @@ Not for real organizations until these are done. Each needs its own change and r
 - [P1](#p1-an-approval-needs-decisions-also-in-postgresql): an approval needs decisions, also in PostgreSQL. **Open**
 - [P2](#p2-rights-for-ordinary-transactions-also-in-postgresql): rights for ordinary transactions, also in PostgreSQL. **Open**
 - [P3](#p3-answers-from-an-accountant-and-a-lawyer): answers from an accountant and a lawyer. **Open**, 0 of 14
+- [P4](#p4-reading-only-for-people-who-are-signed-in): reading only for people who are signed in. **Open**, needs a design
+
+P1 and P2 follow the [design approved on 2026-12-28](../architecture/database-approval-and-authorization-design.md). Its phase 1, which lets PostgreSQL know
+[who is signed in](../iam-architecture.md#how-postgresql-knows-who-is-signed-in), closes neither: nothing is refused because of it yet.
 
 These are not all. The [decision record for pull request 6](pr-6-merge-decision-record.md#what-still-prohibits-production-use) lists the other conditions.
 
@@ -100,6 +104,13 @@ role with direct SQL, and existing data are kept:
 - An approved request becomes only `completed`, once everything approved was delivered, or `closed`, with its closing record.
   It never becomes `draft`, `in_review`, `returned`, `rejected` or `withdrawn`.
 
+Added with the approved design:
+
+- Everyone named in such a change is the person who is signed in, as `current_actor()` gives it. That also holds for allocating, releasing, delivering, closing and reversing, with their permissions.
+- Users, roles, branch access and workflows change only for a signed-in person who may do it in the application.
+- Eligibility is checked when a request is submitted, finally approved, allocated and delivered, by the application's present rules.
+- **A new rule:** nothing more is allocated or delivered on a request that contradicts the conditions above. It can be reversed and closed.
+
 **Evidence**, all of it, before P1 is called done:
 
 - [ ] For each condition, a test that tries to break it with direct SQL as `charity_app`, not as the owner role or a superuser,
@@ -118,7 +129,7 @@ role with direct SQL, and existing data are kept:
 
 ### What these cannot prevent
 
-PostgreSQL knows only the name that the application gives, not who is really signed in. That is so for decisions and for
+**This describes today.** PostgreSQL now can tell who is signed in, but does not compare it with the name that the application gives. That is so for decisions and for
 edits. Whoever can run SQL as the runtime role could still decide in the names of people who do have the roles, one for each
 step.
 
@@ -126,8 +137,8 @@ The runtime role also has to write what the conditions rely on, because administ
 application. With direct SQL it can publish a shorter workflow for the request's **own** type, which was shown as well, and give
 someone a role. The conditions above would accept both.
 
-Before go-live, the owner of the platform has to decide how to prevent this, or accept it in writing. Do not call P1 done
-without that decision.
+The owner decided on 2026-12-28 to prevent this, by comparing the name with the sign-in and by protecting workflows and roles. **Neither exists yet.** The owner accepted that whoever controls a whole web server can still act for anyone,
+and that one administrator can still create a second user and act as both.
 
 ## P2. Rights for ordinary transactions, also in PostgreSQL
 
@@ -146,6 +157,9 @@ assistance and for steps on documents, it checks the rights of the named person 
 - PostgreSQL accepts recording and posting such a transaction only in the name of an active user who could do it in the application at that moment: with the permission for it, access to the branch, and access to **every** account that the transaction
   uses. For a transfer, that is both.
 - The rules that exist already stay as strict as they are.
+- That person is the one who is signed in, as `current_actor()` gives it.
+- The same goes for editing and cancelling drafts, closing and reopening the books, starting finance, and changing accounts, assignments and categories. Changes of accounts need their record.
+- PostgreSQL sets the time of posting and cancelling.
 
 **Evidence**, all of it, before P2 is called done:
 
@@ -154,8 +168,8 @@ assistance and for steps on documents, it checks the rights of the named person 
 - [ ] The application's own ways still work, also when two people act at once.
 - [ ] Someone who did not write the change has tested and reviewed it.
 
-**What this cannot prevent:** as in [P1](#what-these-cannot-prevent), PostgreSQL knows only the name that the application gives, not who is really signed in. Direct SQL could still name someone who does have the rights. The owner decides how to prevent
-this, or accepts it in writing.
+**What this cannot prevent:** as in [P1](#what-these-cannot-prevent), PostgreSQL does not yet compare the name that the application gives with who is signed in. Direct SQL could still name someone who does have the rights. The owner decided on 2026-12-28 to
+prevent this, as described there.
 
 ## P3. Answers from an accountant and a lawyer
 
@@ -187,3 +201,9 @@ the answer, who gave it, and the date are entered, and closed only when the owne
 | LAW-4 | In which country may the server and the backups be? | Not decided. This concerns the whole platform | | | **Open** |
 | LAW-5 | What must a charity tell people whose names are on receipts? | Not decided | | | **Open** |
 | LAW-6 | May evidence be deleted early, if two people agree? | Yes, for example a file that must not be there. The record that it existed stays | | | **Open** |
+
+## P4. Reading only for people who are signed in
+
+**Now:** whoever can run SQL as `charity_app` can set any organization and read its data, also without being signed in. P1 and P2 are only about changes.
+
+The owner decided on 2026-12-28 that this needs a requirement and a design of its own, because it concerns every table. **Neither the design nor the protection exists yet.**

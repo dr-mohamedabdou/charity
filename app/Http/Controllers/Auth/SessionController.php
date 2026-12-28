@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Auth;
 use App\Domain\Identity\Models\User;
 use App\Domain\Identity\Services\AccessControl;
 use App\Domain\Identity\Services\SecurityLog;
+use App\Domain\Identity\Services\SignIns;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -15,7 +16,7 @@ use Illuminate\Validation\ValidationException;
 /** Signs users in to the tenant whose subdomain they are on. Users of other tenants do not exist here. */
 class SessionController extends Controller
 {
-    public function store(Request $request, SecurityLog $log): Response
+    public function store(Request $request, SignIns $signIns, SecurityLog $log): Response
     {
         $credentials = $request->validate([
             'email' => ['required', 'string', 'max:255'],
@@ -23,15 +24,27 @@ class SessionController extends Controller
         ]);
         $credentials['email'] = User::normalizeEmail($credentials['email']);
 
-        if (! Auth::attempt($credentials)) {
+        $earlier = $request->session()->get(SignIns::SESSION_KEY);
+        $secret = null;
+        $open = function (User $user) use ($signIns, &$secret): bool {
+            $secret = $signIns->open($user);
+
+            return $secret !== null;
+        };
+
+        if (! Auth::attemptWhen($credentials, $open)) {
             $log->failed('login.failed', ['ip' => $request->ip()]);
 
             // The same answer for an unknown email, a wrong password and an inactive user.
             throw ValidationException::withMessages(['email' => __('auth.failed')]);
         }
 
+        if (is_string($earlier)) {
+            $signIns->end($earlier);
+        }
+
         $request->session()->regenerate();
-        $request->user()->forceFill(['last_login_at' => now()])->save();
+        $request->session()->put(SignIns::SESSION_KEY, $secret);
         $log->changed('login.succeeded', ['user_id' => $request->user()->id, 'ip' => $request->ip()]);
 
         return response()->noContent();
@@ -49,8 +62,9 @@ class SessionController extends Controller
         ]);
     }
 
-    public function destroy(Request $request): Response
+    public function destroy(Request $request, SignIns $signIns): Response
     {
+        $signIns->end($request->session()->get(SignIns::SESSION_KEY));
         Auth::logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();

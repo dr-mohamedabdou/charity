@@ -161,7 +161,7 @@ Check that every web server answers 503. Wait until running requests have ended,
    turn that off with `NO FORCE ROW LEVEL SECURITY`; tenant isolation depends on it.
 
    Then check that the backup can be used, by restoring it into a separate database on the same server or on another one
-   that has the roles `charity_owner`, `charity_app` and `charity_scanner`. Both commands must end without an error:
+   that has the roles `charity_owner`, `charity_app`, `charity_auth` and `charity_scanner`. Both commands must end without an error:
 
    ```bash
    createdb backup_check
@@ -181,7 +181,7 @@ Check that every web server answers 503. Wait until running requests have ended,
    php artisan migrate --database=pgsql_owner --force
    ```
 
-   Later migrations need the role `charity_scanner`; [create it first](documents.md#installing-this-version). If this fails, leave the application closed. Correct the cause and run it again.
+   Later migrations need the roles `charity_scanner` and `charity_auth`; create [the first](documents.md#installing-this-version) and [the second](iam-architecture.md#installing-this-version) before. If this fails, leave the application closed. Correct the cause and run it again.
 
 This runs those of the six migrations `2026_12_26_000001` to `2026_12_26_000006` that have not run yet, and any later ones. Existing types
 of support start with `requires_eligibility` on. The fifth refuses to run if there are already assistance requests, so
@@ -449,7 +449,7 @@ the cause and run it again.
 really handed over, and changes that protect people: users who were deactivated, permissions that were taken away and
 passwords that were changed come back as they were. So does support that was stopped since: a request that was closed because
 its approval was in doubt is `approved` again, and a decision that a family is no longer eligible is gone. The backup holds
-only the database, not the `.env` file, the security logs, or the roles `charity_owner`, `charity_app` and `charity_scanner` with their
+only the database, not the `.env` file, the security logs, or the roles `charity_owner`, `charity_app`, `charity_auth` and `charity_scanner` with their
 passwords. It also lacks uploaded [documents](documents.md) and their key. If there are any, each step has [additions](documents.md#after-going-back-to-a-backup); read them **before step 1**.
 
 **A restore that ends without an error does not mean that the database is ready.** The application stays closed until step 7.
@@ -475,7 +475,7 @@ server, and if they differ, long names in Arabic can be refused later, although 
 
 ```bash
 createdb --owner=charity_owner --template=template0 --encoding=UTF8 --locale=C.UTF-8 charity_restored
-psql --dbname=postgres --command='REVOKE ALL ON DATABASE charity_restored FROM PUBLIC' --command='GRANT CONNECT ON DATABASE charity_restored TO charity_app, charity_scanner'
+psql --dbname=postgres --command='REVOKE ALL ON DATABASE charity_restored FROM PUBLIC' --command='GRANT CONNECT ON DATABASE charity_restored TO charity_app, charity_auth, charity_scanner'
 pg_restore --exit-on-error --dbname=charity_restored before-update.dump
 vacuumdb --analyze-only charity_restored
 ```
@@ -501,7 +501,7 @@ SELECT pg_get_userbyid(datdba) AS owner, datconnlimit, datacl, pg_encoding_to_ch
 FROM pg_database WHERE datname = current_database();
 
 SELECT rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolcanlogin FROM pg_roles
-WHERE rolname IN ('charity_owner', 'charity_app', 'charity_scanner') ORDER BY rolname;
+WHERE rolname IN ('charity_owner', 'charity_app', 'charity_auth', 'charity_scanner') ORDER BY rolname;
 
 SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class
 WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace AND NOT (relrowsecurity AND relforcerowsecurity) ORDER BY relname;
@@ -518,10 +518,10 @@ SELECT count(*) AS families, max(created_at) AS last_family FROM families;
 ```
 
 - [ ] The owner is `charity_owner`. `datconnlimit` is -1 or the limit you set. `datacl` names only `charity_owner`,
-  `charity_app` and `charity_scanner`, with only `c` for the last two. No entry begins with `=`: that would let every role connect.
+  `charity_app`, `charity_auth` and `charity_scanner`, with only `c` for the last three. No entry begins with `=`: that would let every role connect.
 - [ ] `encoding`, `datcollate` and `datctype` are those that the first command of step 2 shows. `LOCALE` stands for both of the
   last two.
-- [ ] All three roles exist, and only `rolcanlogin` is true.
+- [ ] All four roles exist, and only `rolcanlogin` is true.
 - [ ] Exactly three tables are listed: `migrations`, `permissions` and `tenants`. Any other has lost its tenant isolation.
 - [ ] `owner_can_migrate` is true and `app_can_create_tables` is false.
 - [ ] There are as many policies, triggers and foreign keys as the backup holds. These three commands count them there, in the
@@ -547,10 +547,17 @@ psql --host=127.0.0.1 --username=charity_app --dbname=charity_restored --command
 
 If anything differs, do not go on.
 
+**End all sign-ins that the backup brings back.** Otherwise someone who signed out, or whose password was changed, since the backup could be signed in again.
+Skip this if the table does not exist, because the backup is from before it:
+
+```bash
+psql --dbname=charity_restored --command='TRUNCATE user_sign_ins'
+```
+
 **4. Exchange the databases**, keeping the old one:
 
 ```bash
-psql --dbname=postgres --single-transaction --command='ALTER DATABASE charity RENAME TO charity_before_restore' --command='ALTER DATABASE charity_restored RENAME TO charity' --command='REVOKE CONNECT ON DATABASE charity_before_restore FROM charity_app, charity_scanner'
+psql --dbname=postgres --single-transaction --command='ALTER DATABASE charity RENAME TO charity_before_restore' --command='ALTER DATABASE charity_restored RENAME TO charity' --command='REVOKE CONNECT ON DATABASE charity_before_restore FROM charity_app, charity_auth, charity_scanner'
 ```
 
 If it says that the database "is being accessed by other users", something still uses it. Find out what, for example in
@@ -563,7 +570,7 @@ If it says that the database "is being accessed by other users", something still
    that the old database gets the same name as in the other case:
 
    ```bash
-   psql --dbname=postgres --single-transaction --command='ALTER DATABASE charity RENAME TO charity_before_restore' --command='REVOKE CONNECT ON DATABASE charity_before_restore FROM charity_app, charity_scanner'
+   psql --dbname=postgres --single-transaction --command='ALTER DATABASE charity RENAME TO charity_before_restore' --command='REVOKE CONNECT ON DATABASE charity_before_restore FROM charity_app, charity_auth, charity_scanner'
    ```
 
    If it says that the database "is being accessed by other users", a program is still connected and could go on writing there.

@@ -59,7 +59,7 @@ class FinanceAccessTest extends FinanceTestCase
         $this->app['auth']->forgetGuards();
 
         foreach ($routes as [, $method, $path, $data]) {
-            $response = $this->actingAs($administrator)->json($method, 'http://charity-b.charity.test'.$path, $data);
+            $response = $this->signedInAs($administrator)->json($method, 'http://charity-b.charity.test'.$path, $data);
             if (preg_match('/[0-9a-f-]{36}/', $path)) {
                 $this->assertSame(404, $response->status(), "{$method} {$path}");
             } elseif ($path === '/financial-documents/scanning') {

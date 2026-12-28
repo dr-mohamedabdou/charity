@@ -13,6 +13,8 @@ whether an action is allowed, see [authorization-model.md](authorization-model.m
 | `role_permissions` | Tenant | Permissions in a role |
 | `user_roles` | Tenant | Roles held by a user; a user can have several |
 | `user_branch_access` | Tenant | Branches a user can reach |
+| `user_passwords` | Tenant | The password hash of each user, kept by a trigger. No role but the owner can read it |
+| `user_sign_ins` | Tenant | Each sign-in, with the hash of its secret and when it ends |
 
 Composite foreign keys such as `(tenant_id, role_id)` → `roles (tenant_id, id)` make a link between two
 tenants impossible. Unique keys cover `(tenant_id, email)`, `(tenant_id, code)` on roles, and every
@@ -41,16 +43,68 @@ Laravel's own session guard, with no extra package. There are no pages yet, only
 | `POST /logout` | Sign out |
 
 - Inactive users are invisible to the guard, so deactivation also ends open sessions at the next request.
-- A password change ends sessions opened before it (`auth.session`).
+- A password change ends the user's sign-ins, except the one it was made in. Deactivation ends all of them, for good.
+- A sign-in lasts 12 hours at most, besides the 120 minutes without activity after which a session ends.
 - An unknown email, a wrong password and an inactive user all get the same answer.
 - Sign-in is limited to 5 attempts a minute per host, email and IP address, and 30 per IP address.
 - Requests that change data need Laravel's CSRF token.
+- If `BCRYPT_ROUNDS` is raised, an existing password is stored with the new strength only when it is changed, not at the next sign-in.
 - "Remember me", password reset and email verification are not offered. Laravel's password-reset table is
   keyed by email alone, which is unsafe here; a reset flow needs a tenant-scoped table first.
 
+## How PostgreSQL knows who is signed in
+
+**This only proves who is signed in. No approval, access or financial change is refused because of it yet**: that follows with
+[P1 and P2](implementation/pre-go-live-requirements.md).
+
+1. `POST /login` checks the password. The role `charity_auth` then opens a sign-in with a new random secret. PostgreSQL keeps
+   its SHA-256 hash in `user_sign_ins`; the secret is only in the session on the server, never in the browser.
+2. For each request, the middleware `signed-in` sets the secret as `app.sign_in`, for that transaction only, and ends the session
+   if PostgreSQL does not name the same person. **Every route with `auth` needs `signed-in` too**; `SignInTest` checks that.
+3. In SQL, `current_actor()` returns the person, or null. The sign-in must be open, the person and the organization active, and
+   the organization the one that is set.
+
+| With direct SQL as `charity_app` | Result |
+|---|---|
+| Set `app.sign_in` to the ID of a person or a sign-in, or to a hash from a backup | Nobody |
+| Read or write `user_sign_ins` or `user_passwords`, or open a sign-in | Refused |
+| End a sign-in | Only one whose secret is known |
+
+**What this does not prevent:**
+
+- `charity_app` can still read and write `users.password` until that column is removed in a later phase. So whoever can run SQL
+  could still set a password and sign in with it.
+- SQL that runs within the request of a signed-in person can read that person's secret and act as them.
+- Whoever controls the web server has the password of `charity_auth` and can sign in as anyone.
+
+Do not let PostgreSQL log the values of statements (`log_statement`, `log_min_duration_statement`) without setting
+`log_parameter_max_length = 0`: they include secrets and password hashes.
+
+### Installing this version
+
+It works while the application is open, except that **everyone has to sign in again** once a server runs the new code.
+
+1. Create the role before migrating, or the migration is refused. On a new installation, `database/setup/create-databases.sql` does it. On
+   an existing one, as a PostgreSQL administrator in `psql`:
+
+   ```sql
+   CREATE ROLE charity_auth LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+   \password charity_auth
+   GRANT CONNECT ON DATABASE charity TO charity_auth;
+   ```
+
+2. Set `DB_AUTH_PASSWORD` in `.env` on every web server. Unlike the owner's, it belongs there. `DB_AUTH_USERNAME` is needed only if
+   the role has another name, also where migrations are run.
+3. Migrate: `php artisan migrate --database=pgsql_owner --force`. Old code goes on working. If it ends with "lock timeout", nothing was changed: run it again at a quieter time.
+4. Put the new code on every web server, and run `php artisan config:cache` again if you store the configuration.
+
+**Going back:** first the old code, then `php artisan migrate:rollback --database=pgsql_owner --step=1`. No password is lost. The other way round, nobody can sign in.
+
+**After restoring a backup**, end the sign-ins it brings back; see [going back to a backup](assistance.md#going-back-to-a-backup).
+
 ## Row-level security and database roles
 
-The two PostgreSQL roles used here are the ones from Milestone 1. All five tenant-owned tables have row-level
+The PostgreSQL role `charity_app` is the one from Milestone 1. All tenant-owned tables have row-level
 security enabled and forced, using the same transaction-local tenant setting.
 
 | Table | The application role (`charity_app`) may |
@@ -59,6 +113,7 @@ security enabled and forced, using the same transaction-local tenant setting.
 | `roles` | Select, insert, update, delete |
 | `role_permissions`, `user_roles`, `user_branch_access` | Select, insert, delete |
 | `permissions` | Select |
+| `user_passwords`, `user_sign_ins` | Nothing |
 
 `permissions` has no row-level security because it holds no tenant data.
 
@@ -115,5 +170,5 @@ table of Milestone 7 and is not tamper-proof.
 php artisan test tests/Feature/Identity
 ```
 
-They need PostgreSQL and connect as the restricted application role. Setup is described in
+They need PostgreSQL and connect as the restricted application role and, for signing in, as `charity_auth`, so `DB_AUTH_PASSWORD` must be in `.env`. Setup is described in
 [milestone-1-setup.md](implementation/milestone-1-setup.md).

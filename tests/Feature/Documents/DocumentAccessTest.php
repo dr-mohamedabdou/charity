@@ -164,7 +164,7 @@ class DocumentAccessTest extends FinanceTestCase
             foreach ($uris as $uri) {
                 $this->flushSession();
                 $this->app['auth']->forgetGuards();
-                $this->actingAs($foreign)->json($method, "http://charity-b.charity.test{$uri}", ['is_sensitive' => false])->assertNotFound();
+                $this->signedInAs($foreign)->json($method, "http://charity-b.charity.test{$uri}", ['is_sensitive' => false])->assertNotFound();
             }
         }
         $this->assertSame($before, $this->events($id));

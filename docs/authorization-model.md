@@ -7,7 +7,7 @@ An action is allowed only if every step passes:
 | # | Check | Enforced by | Otherwise |
 |---|---|---|---|
 | 1 | The subdomain matches an active tenant | `tenant` middleware | 404 or 403 |
-| 2 | The user is signed in and active, in this tenant | `auth` middleware, row-level security | 401 |
+| 2 | The user is signed in and active, in this tenant | `auth` and `signed-in` middleware, row-level security | 401 |
 | 3 | The record belongs to this tenant | Row-level security | 404 |
 | 4 | An active role gives the user the permission | `AccessControl` | 403 |
 | 5 | The user can reach the record's branch | `AccessControl` | 403 |
@@ -38,7 +38,7 @@ Protect a route:
 
 ```php
 Route::get('/beneficiaries/{beneficiary}', ...)
-    ->middleware(['tenant', 'auth', 'auth.session', 'can:beneficiaries.view,beneficiary']);
+    ->middleware(['tenant', 'auth', 'signed-in', 'can:beneficiaries.view,beneficiary']);
 ```
 
 Check in code. An ability containing a dot is a permission code:
@@ -87,5 +87,5 @@ them yet.
 - Two administrators who deactivate each other at the same moment could leave a tenant without one. An
   operator can create another.
 - An inactive branch stays reachable for users who have access to it, so that its history can be read.
-- The database does not know which user is acting. It enforces tenants and system roles; permissions and
-  branches are enforced by the application.
+- The database knows [which user is signed in](iam-architecture.md#how-postgresql-knows-who-is-signed-in), but does not use it yet. It
+  enforces tenants and system roles; permissions and branches are enforced by the application.

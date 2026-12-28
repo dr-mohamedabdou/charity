@@ -63,11 +63,11 @@ abstract class BeneficiariesTestCase extends IdentityTestCase
 
     protected function send(User $user, string $method, string $path, array $data = []): TestResponse
     {
-        // Each user has their own session: auth.session refuses one that changes hands.
+        // Each user has their own session: signed-in refuses one that changes hands.
         $this->flushSession();
         $this->app['auth']->forgetGuards();
 
-        return $this->actingAs($user)->json($method, 'http://charity-a.charity.test'.$path, $data);
+        return $this->signedInAs($user)->json($method, 'http://charity-a.charity.test'.$path, $data);
     }
 
     /** @return list<string> */

@@ -29,13 +29,13 @@ row-level security.
    php artisan key:generate
    ```
 
-2. Choose three different passwords and put them in `.env` as `DB_PASSWORD`, `DB_OWNER_PASSWORD` and `DB_SCANNER_PASSWORD`.
+2. Choose four different passwords and put them in `.env` as `DB_PASSWORD`, `DB_OWNER_PASSWORD`, `DB_AUTH_PASSWORD` and `DB_SCANNER_PASSWORD`.
 
 3. Create the roles and databases, as a PostgreSQL administrator, using the same passwords:
 
    ```bash
    psql -U postgres -h 127.0.0.1 \
-     -v owner_password='OWNER_PASSWORD' -v app_password='APP_PASSWORD' -v scanner_password='SCANNER_PASSWORD' \
+     -v owner_password='OWNER_PASSWORD' -v app_password='APP_PASSWORD' -v auth_password='AUTH_PASSWORD' -v scanner_password='SCANNER_PASSWORD' \
      -f database/setup/create-databases.sql
    ```
 
@@ -64,6 +64,7 @@ row-level security.
 | `DB_HOST`, `DB_PORT`, `DB_DATABASE` | Shared by both connections |
 | `DB_USERNAME`, `DB_PASSWORD` | Runtime role, `charity_app`. Migrations grant privileges to this role |
 | `DB_OWNER_USERNAME`, `DB_OWNER_PASSWORD` | Owner role, `charity_owner`. Do not set these on production web or queue servers |
+| `DB_AUTH_USERNAME`, `DB_AUTH_PASSWORD` | `charity_auth`, which only [signs people in](../iam-architecture.md#how-postgresql-knows-who-is-signed-in). Needed on web servers |
 | `DB_SCANNER_USERNAME`, `DB_SCANNER_PASSWORD` | `charity_scanner`, which only saves results of virus scans. The password belongs to the scanner and to tests, not on web servers |
 | `DOCUMENTS_ROOT`, `DOCUMENTS_KEY`, `DOCUMENTS_PREVIOUS_KEYS` | Where uploaded files are, and [the keys](../documents.md#the-key) that encrypt them |
 | `DEV_USER_PASSWORD` | Password for the sample users; empty means none are created |
@@ -77,6 +78,6 @@ Sessions and cache use files, and the queue runs synchronously, so no extra tabl
 php artisan test
 ```
 
-The tests use `charity_test` with the roles from `.env`. They rebuild that database themselves, and
+The tests use `charity_test` with all four roles from `.env`. They rebuild that database themselves, and
 refuse to run if its name does not end in `_test`. There is no need to run `migrate:fresh` first.
 Never run `migrate:fresh` or `db:wipe` against a production database.
