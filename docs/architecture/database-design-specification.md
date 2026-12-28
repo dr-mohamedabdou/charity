@@ -153,7 +153,7 @@ Subject, `branch_id`, `assistance_type_id`, `assistance_type_name` as it was, `r
 Part of an approved item set aside: `branch_id`, `quantity`, `delivered_quantity`, `released_quantity`, `planned_on`, `funding_note`, `client_reference`, `allocated_by_user_id`. `assistance_allocation_releases` holds the quantity, reason and person of each release, and is never changed.
 
 ### `assistance_distributions`
-One handover, of money or in kind (`kind`): `branch_id`, `distributed_on`, `delivery_method`, `payment_reference`, recipient (a beneficiary, or a name and relationship), `acknowledgement`, `notes`, `client_reference`, recorder, and reversal details. `assistance_distribution_items` holds the quantity taken from each allocation.
+One handover, of money or in kind (`kind`): `branch_id`, `distributed_on`, `delivery_method`, `payment_reference`, recipient (a beneficiary, or a name and relationship), `acknowledgement`, `notes`, `client_reference`, recorder, and reversal details. For money, triggers also keep `closings_before` and `reversed_on`, so that reports of closed days do not change. `assistance_distribution_items` holds the quantity taken from each allocation.
 
 **Quantity rule:** delivered ≤ allocated ≤ approved ≤ requested, for every item. Triggers keep the totals, which the runtime role cannot write, and check constraints refuse any excess.
 
@@ -182,27 +182,38 @@ Receipt cardinality (one receipt versus multiple reissues) remains an explicit b
 
 ## 10. Basic operational finance
 
+Built in parts; see [finance.md](../finance.md).
+
 ### `financial_accounts`
-Tenant, nullable branch, account code/name, `account_type` (`cashbox`, `bank`, `e_wallet`), currency, opening balance, active status.
+Tenant, nullable branch, code, name, type (`cashbox`, `bank`, `e_wallet`), the organization's currency, bank name and account number, whether it may be overdrawn, active status. No balance is stored; an opening balance is a transaction.
+
+### `financial_account_assignments` and `financial_account_events`
+Who may use an account, now and before, with at most one custodian; and what happened to the account itself.
+
+### `financial_categories`
+Tenant-defined, for income or for expenses.
 
 ### `financial_transactions`
-Tenant/branch, transaction number/type (`receipt`, `payment`, `transfer`, `adjustment`), date, description, status (`draft`, `posted`, `voided`), creator/poster/timestamps.
+One row per transaction: type (`income`, `expense`, `transfer`, `opening_balance`), status (`draft`, `posted`, `cancelled`), number, date, positive amount, currency, source and/or destination account, category, branch, method, payer or payee, description, reference, recorder and poster. A reversal also has the original it reverses, a kind (`correction`, `refund`) and a reason. A transfer has both accounts in the same row, so one side cannot exist without the other. The view `financial_movements` lists what each posted transaction did to each account.
 
-### `financial_transaction_lines`
-Tenant, transaction, account, direction (`in`/`out`), positive amount, currency, description.
+### `financial_closings`
+The last closed day, reason, person and time. Every closing or reopening adds a row, numbered per tenant, and the latest counts. Nothing is posted on or before the last closed day.
 
-These are operational account movements, **not double-entry journal lines**. Transfers require equal inbound/outbound totals in the same currency, at least two accounts, and atomic posting. Posted transactions are immutable; corrections use reversal/void processes.
+### `financial_setups`
+One row per organization that uses finance: the start, the categories for assistance and for returned money, person and time. From the start, every delivery of money has exactly one payment, except vouchers handed out before they had accounts (`before_voucher_accounts`). It is linked by `assistance_distribution_id` and checked at the end of the transaction. Earlier deliveries have none; a wrong one is replaced through `replaces_distribution_id`, and income from a refund that did not happen is corrected at the same time.
 
-### `expense_categories` and `expenses`
-Tenant-defined categories; expenses have number/date/category/amount/description/status and optional linked financial transaction. Uploaded evidence is managed through `documents` and `document_links`, not an ambiguous `expense_documents` table.
+These are operational account movements, **not double-entry journal lines**. Posted transactions are immutable; corrections use reversals. There are no separate tables for lines or expenses. Uploaded evidence will be managed through `documents`.
 
 ## 11. Documents and audit
 
-- `documents`: tenant, storage disk/key, original filename, MIME type, size, checksum, uploader, visibility classification, timestamps.
-- `document_links`: document-to-entity association. For sensitive entities, prefer explicit link tables or enforce strict tenant validation.
+- `documents`: tenant, storage, name of the encryption key, original filename, MIME type, size, SHA-256, uploader, sensitive or not, time. Never changed or deleted by the application.
+- `document_scans`: results of virus scans, written only by the role `charity_scanner`. The view `document_states` shows what they say together.
+- `financial_transaction_documents`: the one transaction that a document belongs to; at most ten each. Other entities get link tables of their own.
+- `document_events`: who did what with a document: uploads, downloads, refused downloads, and whether it is sensitive, which the view `document_sensitivity` shows.
+- Decided, not built yet: decisions on evidence, rules and checks when posting ([design](financial-documents-design.md)).
 - `audit_logs`: tenant, actor, action, subject type/id, redacted old/new JSON, IP/user-agent, occurrence time.
 
-Store file bytes in private object storage. Use authorization checks and short-lived signed URLs. Never log passwords, tokens, full national IDs, or document contents.
+Store file bytes encrypted in private storage: at first a folder on the server, later object storage. Check authorization at every download; no address works without signing in. Never log passwords, tokens, full national IDs, or document contents.
 
 ## 12. Tenant isolation and RLS
 
@@ -256,6 +267,6 @@ When approved, add separate `chart_of_accounts`, `accounting_periods`, `journal_
 
 ## 17. Open decisions
 
-Donation receipt cardinality; in-kind catalogue and stock (requests use a free description and unit); branch visibility for donors and financial accounts; multi-currency rules; sensitive-data retention; future expense approval.
+Donation receipt cardinality; in-kind catalogue and stock (requests use a free description and unit); branch visibility for donors; multi-currency rules; sensitive-data retention.
 
 Decided 2026-12-22: tenants are looked up by subdomain, matched to `tenants.slug`. Custom domains remain open.

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use Error;
 use Illuminate\Support\Facades\DB;
 use PgSql\Connection;
 use Symfony\Component\Process\Process;
@@ -22,6 +23,9 @@ trait RunsConcurrently
         return $process;
     }
 
+    /** @var list<Connection> */
+    private array $connections = [];
+
     private function outcome(Process $process): string
     {
         $process->wait();
@@ -37,10 +41,25 @@ trait RunsConcurrently
             "host='%s' port='%s' dbname='%s' user='%s' password='%s'",
             ...array_map(fn (string $key) => addcslashes((string) $config[$key], "\\'"), ['host', 'port', 'database', 'username', 'password']),
         ), PGSQL_CONNECT_FORCE_NEW);
+        $this->connections[] = $connection;
         pg_query($connection, 'begin');
         pg_query_params($connection, "select set_config('app.current_tenant_id', $1, true)", [$this->tenantA->id]);
 
         return $connection;
+    }
+
+    /** Laravel calls this after each test. After a failure, an open transaction would block the clean-up, and with it every later test. */
+    protected function tearDownRunsConcurrently(): void
+    {
+        foreach ($this->connections as $connection) {
+            try {
+                pg_close($connection);
+            } catch (Error) {
+                // Closed by the test.
+            }
+        }
+
+        $this->connections = [];
     }
 
     /** A role sees only its own sessions wait, so name the connection of the role that does. */

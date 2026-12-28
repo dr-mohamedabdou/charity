@@ -58,9 +58,30 @@ final class PermissionCatalogue
         'assistance_distributions.record' => 'Record deliveries',
         'assistance_distributions.reverse' => 'Reverse deliveries that were recorded wrongly',
 
-        // Reserved for later milestones; nothing checks these yet.
-        'finance.view' => 'View finance records',
-        'finance.manage' => 'Manage finance records',
+        'financial_accounts.view' => 'View one\'s cashboxes and bank accounts, without balances',
+        'financial_accounts.view_balances' => 'View the balances of one\'s accounts',
+        'financial_accounts.manage' => 'Manage accounts, who may use them, and opening balances',
+        'financial_accounts.oversee' => 'Reach every account in one\'s branches without being assigned to it',
+        'financial_categories.manage' => 'Manage categories of income and expenses',
+        'financial_transactions.view' => 'View the transactions of one\'s accounts',
+        'financial_transactions.view_sensitive' => 'View names of payers and payees, and reasons for reversals',
+        'financial_transactions.record_income' => 'Record income in one\'s accounts',
+        'financial_transactions.record_expense' => 'Record expenses from one\'s accounts',
+        'financial_transactions.post' => 'Post or cancel transactions that others recorded',
+        'financial_transactions.reverse' => 'Record reversals of posted transactions',
+        'financial_transfers.record' => 'Record transfers between one\'s accounts',
+        'financial_periods.close' => 'Close the books through a date, and open them again',
+
+        'financial_reports.view' => 'View totals of income, expenses and assistance payments for one\'s branches',
+
+        'financial_documents.view' => 'View the documents of one\'s transactions, except sensitive ones',
+        'financial_documents.upload' => 'Add documents to one\'s transactions',
+        'financial_documents.view_sensitive' => 'View sensitive documents and the names of files',
+        'financial_documents.manage_rules' => 'Manage which transactions need documents, how long they are kept, put them on hold, and see whether scanning works',
+        'financial_documents.accept' => 'Accept, reject or withdraw documents that others uploaded, as evidence for what others recorded',
+        'financial_documents.delete' => 'Request or confirm the permanent deletion of a file',
+
+        // Reserved for later milestones; nothing checks this yet.
         'reports.view' => 'View reports',
     ];
 }

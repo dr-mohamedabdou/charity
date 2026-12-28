@@ -71,7 +71,8 @@ class MembershipConcurrencyTest extends BeneficiariesTestCase
         $this->assign($family, $person);
 
         $leaving = $this->connect();
-        pg_query($leaving, 'update family_members set ended_at = current_date');
+        // Today for the organization, which can already be tomorrow for PostgreSQL.
+        pg_query($leaving, 'update family_members set ended_at = started_at');
         $process = $this->startProcess('head', $family->id, $person->id);
         $this->waitUntilBlocked(1);
         pg_query($leaving, 'commit');

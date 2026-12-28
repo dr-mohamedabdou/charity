@@ -27,19 +27,29 @@ class TenantDatabaseContext
      *
      * @param  Closure(Tenant): TResult  $callback
      * @param  (Closure(TResult): bool)|null  $shouldRollBack  Discards the writes although the callback returned normally.
+     * @param  bool  $isSnapshot  Every query sees the same moment, and nothing can be written.
      * @return TResult
      */
-    public function run(string $tenantId, Closure $callback, ?Closure $shouldRollBack = null): mixed
+    public function run(string $tenantId, Closure $callback, ?Closure $shouldRollBack = null, bool $isSnapshot = false): mixed
     {
         $connection = $this->database->connection();
 
         if ($this->context->hasTenant() || $connection->transactionLevel() > 0) {
+            if ($isSnapshot) {
+                throw new TenantContextViolation('A snapshot cannot begin inside another context or transaction.');
+            }
+
             return $this->runNested($connection, $tenantId, $callback);
         }
 
         $connection->beginTransaction();
 
         try {
+            // PostgreSQL accepts this only before the first query.
+            if ($isSnapshot) {
+                $connection->statement('set transaction isolation level repeatable read, read only');
+            }
+
             // The third argument makes the setting local to this transaction.
             $connection->select("select set_config('app.current_tenant_id', ?, true)", [$tenantId]);
 

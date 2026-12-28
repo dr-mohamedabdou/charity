@@ -99,6 +99,8 @@ return [
             'search_path' => 'public',
             // Laravel stores timestamps without an offset, so the session must be UTC.
             'timezone' => 'UTC',
+            // PostgreSQL refuses to post money at any other, which a server may have as its default.
+            'isolation_level' => 'read committed',
             'sslmode' => env('DB_SSLMODE', 'prefer'),
         ],
 
@@ -117,6 +119,24 @@ return [
             'search_path' => 'public',
             // Laravel stores timestamps without an offset, so the session must be UTC.
             'timezone' => 'UTC',
+            'sslmode' => env('DB_SSLMODE', 'prefer'),
+        ],
+
+        // Saves results of virus scans, and nothing else. The runtime role cannot.
+        'pgsql_scanner' => [
+            'driver' => 'pgsql',
+            'url' => env('DB_SCANNER_URL'),
+            'host' => env('DB_HOST', '127.0.0.1'),
+            'port' => env('DB_PORT', '5432'),
+            'database' => env('DB_DATABASE', 'charity'),
+            'username' => env('DB_SCANNER_USERNAME', 'charity_scanner'),
+            'password' => env('DB_SCANNER_PASSWORD', ''),
+            'charset' => env('DB_CHARSET', 'utf8'),
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'search_path' => 'public',
+            'timezone' => 'UTC',
+            'isolation_level' => 'read committed',
             'sslmode' => env('DB_SSLMODE', 'prefer'),
         ],
 

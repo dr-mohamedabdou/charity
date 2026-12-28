@@ -79,6 +79,45 @@ class AssistanceConcurrencyTest extends AssistanceTestCase
         $this->withDatabaseTenant($this->tenantA, fn () => $this->assertSame($this->branches['A2'], DB::table('assistance_distributions')->value('branch_id')));
     }
 
+    public function test_a_delivery_and_a_release_closing_or_reversal_wait_for_each_other(): void
+    {
+        foreach (['release', 'close', 'reverse'] as $operation) {
+            $request = $this->approved(['assistance_type_id' => $this->supportType($operation, ['requires_eligibility' => false])->id]);
+            $allocation = $this->allocate($request, 1000);
+            $target = $operation === 'reverse' ? $this->deliver($request, [$allocation->id => 600]) : $allocation;
+
+            $gate = $this->lockFamily();
+            $delivery = $this->startProcess('deliver', $request->id, $allocation->id);
+            $other = $this->startProcess($operation, $request->id, $target->id);
+            $this->commit($gate, 2);
+
+            // Whichever comes first, the other sees its result.
+            $delivered = $this->outcome($delivery);
+            $this->assertContains($delivered, ['done', 'refused'], $operation);
+            $this->assertSame('done', $this->outcome($other), $operation);
+            $left = $operation === 'reverse' ? ['0.00', '0.00'] : ['0.00', '1000.00'];
+            $this->assertSame($delivered === 'refused' ? $left : ['600.00', $operation === 'reverse' ? '0.00' : '400.00'],
+                array_values($this->fresh($allocation)->only('delivered_quantity', 'released_quantity')), $operation);
+        }
+    }
+
+    public function test_the_currency_cannot_change_while_a_first_request_is_saved(): void
+    {
+        $change = fn () => $this->owner()->transaction(function ($owner) {
+            $owner->statement("set local lock_timeout = '300ms'");
+
+            return $owner->table('tenants')->where('id', $this->tenantA->id)->update(['currency_code' => 'USD']);
+        });
+        $draft = $this->draft(['items' => []]);
+        $saving = $this->connect();
+        pg_query_params($saving, "insert into assistance_request_items (tenant_id, revision_id, line_number, kind, quantity, unit)
+            select tenant_id, id, 1, 'money', 5, 'EGP' from assistance_request_revisions where assistance_request_id = $1", [$draft->id]);
+        $this->assertSqlState('55P03', $change);
+        pg_query($saving, 'commit');
+        pg_close($saving);
+        $this->assertSqlState('23514', $change);
+    }
+
     /** Two processes wait at the same lock, and then go on together. */
     private function assertOnlyOneSucceeds(string $operation, string $first, string $second, ?array $actors = null): void
     {

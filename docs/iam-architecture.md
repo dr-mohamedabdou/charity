@@ -50,7 +50,7 @@ Laravel's own session guard, with no extra package. There are no pages yet, only
 
 ## Row-level security and database roles
 
-The two PostgreSQL roles are the ones from Milestone 1. All five tenant-owned tables have row-level
+The two PostgreSQL roles used here are the ones from Milestone 1. All five tenant-owned tables have row-level
 security enabled and forced, using the same transaction-local tenant setting.
 
 | Table | The application role (`charity_app`) may |

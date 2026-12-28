@@ -12,7 +12,7 @@
 - Assessments, classification assignments, eligibility records, and assistance requests target exactly one family or one individual.
 - Approval requests reference immutable workflow versions.
 - Finance lines represent operational cash movements, not double-entry journals.
-- Document bytes live in private object storage; the database stores metadata and links.
+- Document bytes live in private storage, at first a folder on the server; the database stores metadata and links.
 
 ## 2. High-level domains
 
@@ -304,6 +304,7 @@ erDiagram
   ASSISTANCE_REQUEST_ITEMS ||--o| ASSISTANCE_APPROVED_ITEMS : becomes
   ASSISTANCE_APPROVED_ITEMS ||--o{ ASSISTANCE_ALLOCATIONS : allocated
   ASSISTANCE_REQUESTS ||--o{ ASSISTANCE_DISTRIBUTIONS : fulfilled
+  ASSISTANCE_DISTRIBUTIONS |o--o| ASSISTANCE_DISTRIBUTIONS : replaces
   ASSISTANCE_DISTRIBUTIONS ||--|{ ASSISTANCE_DISTRIBUTION_ITEMS : contains
   ASSISTANCE_ALLOCATIONS ||--o{ ASSISTANCE_DISTRIBUTION_ITEMS : delivered
   ASSISTANCE_ALLOCATIONS ||--o{ ASSISTANCE_ALLOCATION_RELEASES : released
@@ -424,7 +425,12 @@ erDiagram
     string kind
     date distributed_on
     uuid recipient_beneficiary_id FK
+    uuid replaces_distribution_id FK
     timestamp reversed_at
+    date reversed_on
+    int closings_before
+    string reversal_kind
+    date returned_on
   }
   ASSISTANCE_DISTRIBUTION_ITEMS {
     uuid id PK
@@ -485,49 +491,99 @@ Receipt cardinality remains a business decision. In-kind donations require descr
 ```mermaid
 erDiagram
   TENANTS ||--o{ FINANCIAL_ACCOUNTS : owns
-  FINANCIAL_ACCOUNTS ||--o{ FINANCIAL_TRANSACTION_LINES : moves
-  FINANCIAL_TRANSACTIONS ||--|{ FINANCIAL_TRANSACTION_LINES : contains
-  TENANTS ||--o{ EXPENSE_CATEGORIES : defines
-  EXPENSE_CATEGORIES ||--o{ EXPENSES : categorizes
-  FINANCIAL_TRANSACTIONS ||--o| EXPENSES : pays
+  BRANCHES |o--o{ FINANCIAL_ACCOUNTS : holds
+  FINANCIAL_ACCOUNTS ||--o{ FINANCIAL_ACCOUNT_ASSIGNMENTS : opened_to
+  USERS ||--o{ FINANCIAL_ACCOUNT_ASSIGNMENTS : uses
+  FINANCIAL_ACCOUNTS ||--o{ FINANCIAL_ACCOUNT_EVENTS : records
+  TENANTS ||--o{ FINANCIAL_CLOSINGS : closes
+  USERS ||--o{ FINANCIAL_CLOSINGS : decides
+  TENANTS ||--o| FINANCIAL_SETUPS : starts
+  FINANCIAL_CATEGORIES ||--o{ FINANCIAL_SETUPS : assistance_and_refunds
+  ASSISTANCE_DISTRIBUTIONS |o--o{ FINANCIAL_TRANSACTIONS : paid_by
+  FINANCIAL_ACCOUNTS |o--o{ FINANCIAL_TRANSACTIONS : source
+  FINANCIAL_ACCOUNTS |o--o{ FINANCIAL_TRANSACTIONS : destination
+  FINANCIAL_CATEGORIES |o--o{ FINANCIAL_TRANSACTIONS : categorizes
+  FINANCIAL_TRANSACTIONS |o--o{ FINANCIAL_TRANSACTIONS : reverses
   FINANCIAL_ACCOUNTS {
     uuid id PK
     uuid tenant_id FK
     uuid branch_id FK
-    string account_type
+    string code
+    string type
     string currency
+    boolean allows_overdraft
+    boolean is_active
+  }
+  FINANCIAL_ACCOUNT_ASSIGNMENTS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid financial_account_id FK
+    uuid user_id FK
+    boolean is_custodian
+    timestamp ended_at
+  }
+  FINANCIAL_ACCOUNT_EVENTS {
+    uuid id PK
+    uuid tenant_id FK
+    uuid financial_account_id FK
+    string event
+    string reason
+  }
+  FINANCIAL_SETUPS {
+    uuid id PK
+    uuid tenant_id FK
+    date starts_on
+    uuid assistance_category_id FK
+    uuid refund_category_id FK
+    uuid set_up_by_user_id FK
+  }
+  FINANCIAL_CLOSINGS {
+    uuid id PK
+    uuid tenant_id FK
+    int number
+    date closed_through
+    string reason
+    int last_transaction_number
+    timestamp locked_at
+    uuid closed_by_user_id FK
+  }
+  FINANCIAL_CATEGORIES {
+    uuid id PK
+    uuid tenant_id FK
+    string code
+    string direction
   }
   FINANCIAL_TRANSACTIONS {
     uuid id PK
     uuid tenant_id FK
-    string transaction_type
+    string type
     string status
-  }
-  FINANCIAL_TRANSACTION_LINES {
-    uuid id PK
-    uuid tenant_id FK
-    uuid financial_transaction_id FK
-    uuid financial_account_id FK
-    string direction
+    int transaction_number
+    date transaction_date
     decimal amount
-  }
-  EXPENSE_CATEGORIES {
-    uuid id PK
-    uuid tenant_id FK
-    string name
-  }
-  EXPENSES {
-    uuid id PK
-    uuid tenant_id FK
+    string currency
+    uuid source_account_id FK
+    uuid destination_account_id FK
     uuid category_id FK
-    uuid financial_transaction_id FK
-    decimal amount
+    uuid branch_id FK
+    string method
+    string counterparty_name
+    uuid reverses_transaction_id FK
+    uuid assistance_distribution_id FK
+    string reversal_kind
+    string reversal_reason
+    uuid client_reference
+    int version
+    uuid recorded_by_user_id FK
+    uuid posted_by_user_id FK
   }
 ```
 
-Transaction lines are operational movements. Transfers must have equal in/out totals in the same currency. This is not a general ledger.
+A transfer has both accounts in one row. A reversal has the same type and amount as its original and the opposite accounts; at most one that is not cancelled exists for each transaction. A delivery of money has one payment, and its reversal one more transaction. Balances are the sum of posted transactions and are not stored. This is not a general ledger.
 
 ## 10. Documents and audit
+
+For financial transactions, [the approved design](financial-documents-design.md) replaces the general link shown here by a table of its own.
 
 ```mermaid
 erDiagram

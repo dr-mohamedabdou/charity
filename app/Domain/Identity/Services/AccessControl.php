@@ -3,6 +3,7 @@
 namespace App\Domain\Identity\Services;
 
 use App\Domain\Identity\Contracts\BranchScoped;
+use App\Domain\Identity\Contracts\LimitedAccess;
 use App\Domain\Identity\Models\User;
 use App\Domain\Tenancy\Models\Branch;
 use App\Domain\Tenancy\TenantContext;
@@ -69,7 +70,7 @@ class AccessControl
                 || $this->branchGrants($user)->where('branch_id', $branchId)->exists());
     }
 
-    /** The full decision for one record: permission, tenant and branch. */
+    /** The full decision for one record: permission, tenant, branch and any limit of its own. */
     public function allows(User $user, string $permission, mixed $target): bool
     {
         if (! $this->hasPermission($user, $permission)) {
@@ -82,6 +83,10 @@ class AccessControl
 
         // Anything whose branch cannot be determined is refused.
         if (! $target instanceof BranchScoped || $target->tenantId() !== $user->tenant_id) {
+            return false;
+        }
+
+        if ($target instanceof LimitedAccess && ! $target->admits($user, $permission, $this)) {
             return false;
         }
 

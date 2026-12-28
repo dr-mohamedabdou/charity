@@ -87,7 +87,7 @@ class PrivilegeEscalationTest extends IdentityTestCase
     public function test_nobody_can_grant_more_than_they_hold(): void
     {
         $this->asTenant($this->tenantA, function () {
-            $finance = $this->createRole('finance', ['finance.manage']);
+            $finance = $this->createRole('finance', ['financial_accounts.manage']);
             $system = Role::firstWhere('is_system', true);
 
             $this->assertForbidden(fn () => $this->assignments->assignRole($this->manager, $this->worker, $finance));
@@ -98,8 +98,8 @@ class PrivilegeEscalationTest extends IdentityTestCase
             // Adding a permission to a role, even with organization-wide access.
             User::whereKey($this->manager->id)->update(['organization_wide_access' => true]);
             $own = $this->createRole('own', ['users.view']);
-            $this->assertForbidden(fn () => $this->roles->syncPermissions($this->manager, $own, ['users.view', 'finance.manage']));
-            $this->assertForbidden(fn () => $this->roles->create($this->manager, ['name' => 'X', 'code' => 'x'], ['finance.manage']));
+            $this->assertForbidden(fn () => $this->roles->syncPermissions($this->manager, $own, ['users.view', 'financial_accounts.manage']));
+            $this->assertForbidden(fn () => $this->roles->create($this->manager, ['name' => 'X', 'code' => 'x'], ['financial_accounts.manage']));
             $this->assertForbidden(fn () => $this->roles->create($this->manager, ['name' => 'X', 'code' => 'x'], ['made.up']));
             $this->assertForbidden(fn () => $this->roles->update($this->manager, $finance, ['is_active' => false]));
 
@@ -127,7 +127,7 @@ class PrivilegeEscalationTest extends IdentityTestCase
     {
         $everyBranch = $this->createUser($this->tenantA, 'both@a.test', [], ['A1', 'A2']);
         $noBranch = $this->createUser($this->tenantA, 'none@a.test');
-        $finance = $this->createUser($this->tenantA, 'finance@a.test', ['finance.manage'], ['A1']);
+        $finance = $this->createUser($this->tenantA, 'finance@a.test', ['financial_accounts.manage'], ['A1']);
 
         $this->asTenant($this->tenantA, function () use ($everyBranch, $noBranch, $finance) {
             // Including permissions that are only dormant, because the role can be reactivated.

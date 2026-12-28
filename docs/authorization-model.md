@@ -11,7 +11,8 @@ An action is allowed only if every step passes:
 | 3 | The record belongs to this tenant | Row-level security | 404 |
 | 4 | An active role gives the user the permission | `AccessControl` | 403 |
 | 5 | The user can reach the record's branch | `AccessControl` | 403 |
-| 6 | Any rule specific to the resource | Policy | 403 |
+| 6 | Financial accounts: the user is assigned to it, or oversees accounts | `AccessControl`, through `LimitedAccess` | 403 |
+| 7 | Any rule specific to the resource | Policy | 403 |
 
 Permissions and branches are independent. A permission says *what* a user may do, and branch access says
 *where*. Neither implies the other, and neither crosses the tenant boundary.

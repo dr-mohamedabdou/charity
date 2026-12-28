@@ -101,7 +101,7 @@ class AssistanceAccessTest extends AssistanceTestCase
         $this->send($this->admin, 'GET', "{$path}/distributions")->assertJsonPath('0.recipient_name', 'Secret neighbour')->assertJsonPath('0.items.0.quantity', '1.00');
 
         // Nor does the log hold any of it, or any quantity.
-        $log = json_encode($this->securityLog->getRecords());
+        $log = $this->withoutIdsAndTimes(json_encode($this->securityLog->getRecords()));
         foreach (['Secret', '1000', 'neighbour'] as $detail) {
             $this->assertStringNotContainsString($detail, $log);
         }

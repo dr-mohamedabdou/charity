@@ -38,6 +38,15 @@ return [
             'report' => false,
         ],
 
+        // Uploaded documents, encrypted. Only DocumentStore uses it. 'serve' would open an address without tenant or permission checks.
+        'documents' => [
+            'driver' => 'local',
+            'root' => env('DOCUMENTS_ROOT') ?: storage_path('app/documents'),
+            'serve' => false,
+            'throw' => true,
+            'report' => false,
+        ],
+
         'public' => [
             'driver' => 'local',
             'root' => storage_path('app/public'),

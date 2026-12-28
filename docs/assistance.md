@@ -32,7 +32,7 @@ draft ──► in_review ──► approved ──► completed   everything ap
 - Submitting fixes what was asked as a **revision** and gives the request its number. If it is returned, a copy can be
   edited and submitted again; the earlier revision stays as it was.
 - An archived family or beneficiary can only have requests rejected, withdrawn or closed, allocations released and
-  deliveries reversed.
+  deliveries reversed. To record a delivery again after reversing it by mistake, restore the family or beneficiary first.
 - Deactivating a type stops new requests and submissions. Requests under review or approved continue.
 
 **Eligibility** must be current when the request is submitted and again at the final approval. After that, expiry
@@ -63,7 +63,7 @@ requests waiting there stay until someone gets the role, or are withdrawn and ma
 ## Allocation and delivery
 
 - An item can be allocated in parts, and an allocation delivered in parts. The planned date belongs to the allocation.
-- A delivery is of money or in kind, never both. Money: `cash`, `bank_transfer`, `e_wallet`, `voucher`, `other`.
+- A delivery is of money or in kind, never both. Money: `cash`, `bank_transfer`, `e_wallet`, `cheque`, `voucher`, `other`.
   In kind: `voucher`, `collection`, `home_delivery`, `other`.
 - Whoever gave the final approval cannot record the delivery. Someone who decided an earlier step can.
 - A delivery is recorded only once it has happened: not in the future, and not before the day it was allocated. It names a
@@ -73,11 +73,11 @@ requests waiting there stay until someone gets the role, or are withdrawn and ma
   Every release and closing is kept as its own record, with its reason.
 - A wrong delivery is **reversed** once, with a reason, and stays visible. The request opens again. Where its
   approval is in doubt, someone has to close it [after every reversal](#after-every-reversal).
+- A cheque needs its number, in `payment_reference`.
 - Allocations and deliveries carry a `client_reference`, a UUID chosen by the client, so that a repeated submission is
   refused instead of saved twice.
 
-This is not accounting: there are no balances, and a funding note is only a note. See
-[Preparing for finance](#preparing-for-finance).
+A funding note is only a note. Once the organization has set finance up, more applies: see [Finance](#finance).
 
 ## Branches
 
@@ -161,7 +161,7 @@ Check that every web server answers 503. Wait until running requests have ended,
    turn that off with `NO FORCE ROW LEVEL SECURITY`; tenant isolation depends on it.
 
    Then check that the backup can be used, by restoring it into a separate database on the same server or on another one
-   that has the roles `charity_owner` and `charity_app`. Both commands must end without an error:
+   that has the roles `charity_owner`, `charity_app` and `charity_scanner`. Both commands must end without an error:
 
    ```bash
    createdb backup_check
@@ -181,18 +181,20 @@ Check that every web server answers 503. Wait until running requests have ended,
    php artisan migrate --database=pgsql_owner --force
    ```
 
-   If this fails, leave the application closed. Correct the cause and run it again.
+   Later migrations need the role `charity_scanner`; [create it first](documents.md#installing-this-version). If this fails, leave the application closed. Correct the cause and run it again.
 
-This runs those of the six migrations `2026_12_26_000001` to `2026_12_26_000006` that have not run yet. Existing types
+This runs those of the six migrations `2026_12_26_000001` to `2026_12_26_000006` that have not run yet, and any later ones. Existing types
 of support start with `requires_eligibility` on. The fifth refuses to run if there are already assistance requests, so
-on a new installation run all six together. Where the first five are in use, only the sixth runs, and it keeps all data.
+on a new installation run all six together. Where the first five are in use, only the sixth of them runs, and it keeps all data.
 
 **Do not go back to older code after this**, such as the previous release directory, not even without rolling back. It
 runs without an error, but does not record who edits, so those editors could approve. If it did run, close the application, install the new code and treat the
 [requests](#requests-from-before-the-sixth-migration) edited meanwhile as those from before.
 
 Once there is any request, the sixth refuses to be rolled back, because that would delete the record of who edited it.
-A rollback of all six then stops there with nothing changed. Correct mistakes with a new migration instead. On a database
+**That does not protect finance:** its migrations came later, so a rollback undoes them first. If no organization is set up yet, it can
+delete accounts, categories and drafts that were already prepared before it stops at the sixth. So do not roll back once there are
+requests or accounts. Correct mistakes with a new migration instead. On a database
 without requests, close the application before rolling back: each migration is rolled back on its own, so a request
 started in between is kept, but [stops the rollback halfway](#if-a-rollback-stopped-halfway). A rollback gives up after a few
 seconds if the application is still in use, and refuses to run at an isolation level other than PostgreSQL's default,
@@ -447,8 +449,8 @@ the cause and run it again.
 really handed over, and changes that protect people: users who were deactivated, permissions that were taken away and
 passwords that were changed come back as they were. So does support that was stopped since: a request that was closed because
 its approval was in doubt is `approved` again, and a decision that a family is no longer eligible is gone. The backup holds
-only the database, not the `.env` file, the security logs, or the roles `charity_owner` and `charity_app` with their
-passwords.
+only the database, not the `.env` file, the security logs, or the roles `charity_owner`, `charity_app` and `charity_scanner` with their
+passwords. It also lacks uploaded [documents](documents.md) and their key. If there are any, each step has [additions](documents.md#after-going-back-to-a-backup); read them **before step 1**.
 
 **A restore that ends without an error does not mean that the database is ready.** The application stays closed until step 7.
 
@@ -473,7 +475,7 @@ server, and if they differ, long names in Arabic can be refused later, although 
 
 ```bash
 createdb --owner=charity_owner --template=template0 --encoding=UTF8 --locale=C.UTF-8 charity_restored
-psql --dbname=postgres --command='REVOKE ALL ON DATABASE charity_restored FROM PUBLIC' --command='GRANT CONNECT ON DATABASE charity_restored TO charity_app'
+psql --dbname=postgres --command='REVOKE ALL ON DATABASE charity_restored FROM PUBLIC' --command='GRANT CONNECT ON DATABASE charity_restored TO charity_app, charity_scanner'
 pg_restore --exit-on-error --dbname=charity_restored before-update.dump
 vacuumdb --analyze-only charity_restored
 ```
@@ -499,7 +501,7 @@ SELECT pg_get_userbyid(datdba) AS owner, datconnlimit, datacl, pg_encoding_to_ch
 FROM pg_database WHERE datname = current_database();
 
 SELECT rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolcanlogin FROM pg_roles
-WHERE rolname IN ('charity_owner', 'charity_app') ORDER BY rolname;
+WHERE rolname IN ('charity_owner', 'charity_app', 'charity_scanner') ORDER BY rolname;
 
 SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class
 WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace AND NOT (relrowsecurity AND relforcerowsecurity) ORDER BY relname;
@@ -515,11 +517,11 @@ SELECT id, name, status FROM tenants ORDER BY name;
 SELECT count(*) AS families, max(created_at) AS last_family FROM families;
 ```
 
-- [ ] The owner is `charity_owner`. `datconnlimit` is -1 or the limit you set. `datacl` names only `charity_owner` and
-  `charity_app`, with only `c` for `charity_app`. No entry begins with `=`: that would let every role connect.
+- [ ] The owner is `charity_owner`. `datconnlimit` is -1 or the limit you set. `datacl` names only `charity_owner`,
+  `charity_app` and `charity_scanner`, with only `c` for the last two. No entry begins with `=`: that would let every role connect.
 - [ ] `encoding`, `datcollate` and `datctype` are those that the first command of step 2 shows. `LOCALE` stands for both of the
   last two.
-- [ ] Both roles exist, and only `rolcanlogin` is true.
+- [ ] All three roles exist, and only `rolcanlogin` is true.
 - [ ] Exactly three tables are listed: `migrations`, `permissions` and `tenants`. Any other has lost its tenant isolation.
 - [ ] `owner_can_migrate` is true and `app_can_create_tables` is false.
 - [ ] There are as many policies, triggers and foreign keys as the backup holds. These three commands count them there, in the
@@ -548,7 +550,7 @@ If anything differs, do not go on.
 **4. Exchange the databases**, keeping the old one:
 
 ```bash
-psql --dbname=postgres --single-transaction --command='ALTER DATABASE charity RENAME TO charity_before_restore' --command='ALTER DATABASE charity_restored RENAME TO charity' --command='REVOKE CONNECT ON DATABASE charity_before_restore FROM charity_app'
+psql --dbname=postgres --single-transaction --command='ALTER DATABASE charity RENAME TO charity_before_restore' --command='ALTER DATABASE charity_restored RENAME TO charity' --command='REVOKE CONNECT ON DATABASE charity_before_restore FROM charity_app, charity_scanner'
 ```
 
 If it says that the database "is being accessed by other users", something still uses it. Find out what, for example in
@@ -561,7 +563,7 @@ If it says that the database "is being accessed by other users", something still
    that the old database gets the same name as in the other case:
 
    ```bash
-   psql --dbname=postgres --single-transaction --command='ALTER DATABASE charity RENAME TO charity_before_restore' --command='REVOKE CONNECT ON DATABASE charity_before_restore FROM charity_app'
+   psql --dbname=postgres --single-transaction --command='ALTER DATABASE charity RENAME TO charity_before_restore' --command='REVOKE CONNECT ON DATABASE charity_before_restore FROM charity_app, charity_scanner'
    ```
 
    If it says that the database "is being accessed by other users", a program is still connected and could go on writing there.
@@ -595,7 +597,9 @@ it can be trusted; only an administrator can read it. Whatever has to be done in
 
 Nothing in the application guides or checks this work. It was tried only with invented data, for one organization.
 
-Do the following for each organization, **in this order**.
+Do the following for each organization, **in this order**. If it uses finance, or set it up since the backup, payments,
+transfers and closings are lost too: add what
+[After going back to a backup](finance.md#after-going-back-to-a-backup) says to each of these steps.
 
 *6.1 Take access away again.* In the log: `user.deactivated`, `user.updated` (its `fields` show whether the password or the
 email address was changed), `user.role_revoked`, `user.branch_revoked`, `user.organization_access_revoked`, `role.updated`,
@@ -643,7 +647,7 @@ is closed.
 
 | In the log | What to do |
 |---|---|
-| `assistance_distribution.recorded` | Record it again, with today's date and the real one in the notes, because a delivery cannot be dated before its allocation. An allocation made again has a new ID |
+| `assistance_distribution.recorded` | Record it again, with today's date and the real one in the notes, because a delivery cannot be dated before its allocation. An allocation made again has a new ID. **For money of an organization that uses finance**, the date is that of the payment: use [the right one](finance.md#the-date-of-a-delivery) |
 | `assistance_distribution.reversed` | Reverse that delivery again. The request is then `approved`, also if it was `completed` or `closed` |
 | `assistance_allocation.created`, `.released` | Repeat it, also a release that only made room for another allocation |
 | `social_assessment.completed` | Have it made again by someone who may, before the decision on eligibility that needs it |
@@ -656,6 +660,7 @@ is closed.
 | `assistance_request.step_decided` | Have someone who may decide do it again, if they still decide so. If `lowered_items` is not 0, look up the lowered quantities in the old database, in `approval_action_items`. **Never** repeat an approval of a request in the list of step 5 with one or both columns true |
 | `assistance_request.updated`, `.submitted` | **First record the `actor_id` of the line as an editor**, as described below. The old content is in the old database. Someone who writes requests enters it again, before it is submitted again |
 | `assistance_type.updated`, `approval_workflow.published`, and other changes to them | Repeat it |
+| Lines that begin with `financial_` | See [finance](finance.md#after-going-back-to-a-backup) |
 | Any other line about data | Repeat it, or tell the organization that it is lost |
 
 **Whoever wrote, edited or submitted a request must not decide on it, also when somebody else enters it again.** The
@@ -774,6 +779,9 @@ requests, contacts, assessments, classifications, names, who wrote a request tha
 were wrong in the old database already. If the old database cannot be read, there is no comparison: only the logs are left, and
 the organizations have to check their own records of deliveries.
 
+It does not show accounts, payments or balances either. If the organization uses finance, compare those with
+[the query for finance](finance.md#comparing-the-money).
+
 **Then look for authors who have already decided.** Recording someone does not undo what they approved before, and afterwards
 the comparison shows no difference. So once everyone is recorded, always list the requests again with step 2 of the
 [requests from before](#requests-from-before-the-sixth-migration), also if there was nothing to compare. Where
@@ -823,7 +831,7 @@ nothing more has to be looked up. The same goes for the copies of the logs, `bef
 | Delivered ≤ allocated ≤ approved ≤ requested | Totals kept by triggers, with check constraints |
 | A delivery is of one kind, by a suitable method, and not recorded by the final approver | Trigger, check constraint, restrictive policy |
 | Releases and closings are recorded, and never change | Restrictive policies; no `UPDATE` privilege |
-| The currency is fixed once money was requested | Trigger |
+| Money is in the organization's currency, which is fixed once money was requested | Composite foreign key, trigger |
 | A delivery's items are saved with it, and reversal happens once | Restrictive policies |
 
 The four functions that keep totals run as the owner role, because the runtime role may not write totals. Their
@@ -868,17 +876,19 @@ Work locks the family or beneficiary first, then the request, then its round or 
 eligibility decision and work on a request therefore wait for each other. `AssistanceConcurrencyTest` proves this with
 separate PHP processes.
 
-## Preparing for finance
+## Finance
 
-Milestone 6 adds accounts and donations. Money deliveries recorded before then have no account behind them. Milestone 6
-must set a cut-off date, and treat earlier deliveries as part of the opening balances instead of posting them again.
+Nothing changes until an organization is [set up](finance.md#setup). From then on:
 
 | Stage | For finance |
 |---|---|
-| Approval | Permission only; nothing to post |
-| Allocation | Can reserve funds; nothing leaves |
-| Delivery of `kind` `money` | The only thing that posts a payment |
-| Reversal | Posts the opposite |
+| Approval | Permission only; nothing is paid |
+| Allocation | Nothing is reserved or paid |
+| Delivery of `kind` `money` | [Pays at the same moment](finance.md#payments-of-assistance), from the `account_id` given |
+| Reversal of one | Someone else, with a `kind`; the money goes back at the same moment |
+| A wrong delivery from before the start | [Recorded again](finance.md#mistakes-from-before-the-start) by naming the reversed one; nothing is paid |
+| Vouchers for money | [Paid from an account for vouchers](finance.md#vouchers-for-money), which holds those bought in advance |
+| Goods | As before |
 
-Still to be designed there: linking allocations to a source of funds, telling a recording mistake from money that was
-returned, and deliveries dated in a closed period.
+`payment_status` says whether a delivery was paid. Apart from
+replacements, deliveries of money cannot be dated in closed books, and so not before the start.

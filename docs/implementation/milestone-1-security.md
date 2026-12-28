@@ -61,6 +61,7 @@ the owner, so the policy still binds it.
 |---|---|---|---|---|
 | `charity_owner` | Migrations, creating and changing tenants | No | No | Yes |
 | `charity_app` | Requests and jobs | No | No | No |
+| `charity_scanner` | Saving [results of virus scans](../documents.md), and nothing else | No | No | No |
 
 The runtime role has no `TRUNCATE`, which would ignore row-level security.
 

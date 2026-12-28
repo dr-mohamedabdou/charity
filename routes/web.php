@@ -8,6 +8,15 @@ use App\Http\Controllers\Beneficiaries\BeneficiaryContactController;
 use App\Http\Controllers\Beneficiaries\BeneficiaryController;
 use App\Http\Controllers\Beneficiaries\FamilyController;
 use App\Http\Controllers\Beneficiaries\FamilyMembershipController;
+use App\Http\Controllers\Finance\DocumentKeepingController;
+use App\Http\Controllers\Finance\FinancialAccountController;
+use App\Http\Controllers\Finance\FinancialCategoryController;
+use App\Http\Controllers\Finance\FinancialClosingController;
+use App\Http\Controllers\Finance\FinancialDocumentController;
+use App\Http\Controllers\Finance\FinancialEvidenceController;
+use App\Http\Controllers\Finance\FinancialReportController;
+use App\Http\Controllers\Finance\FinancialSetupController;
+use App\Http\Controllers\Finance\FinancialTransactionController;
 use App\Http\Controllers\SocialAssessment\ClassificationAssignmentController;
 use App\Http\Controllers\SocialAssessment\DefinitionController;
 use App\Http\Controllers\SocialAssessment\EligibilityController;
@@ -130,5 +139,89 @@ Route::middleware('tenant')->group(function () {
             Route::post('/assistance-requests/{assistanceRequest}/distributions', 'deliver');
             Route::post('/assistance-distributions/{distribution}/reverse', 'reverse');
         });
+
+        // Access to an account needs an assignment as well; see FinancialAccount.
+        Route::controller(FinancialAccountController::class)->group(function () {
+            Route::get('/financial-accounts', 'index')->middleware('can:financial_accounts.view');
+            Route::post('/financial-accounts', 'store');
+            Route::get('/financial-accounts/{account}', 'show')->middleware('can:financial_accounts.view,account');
+            Route::patch('/financial-accounts/{account}', 'update');
+            Route::post('/financial-accounts/{account}/deactivate', 'deactivate');
+            Route::post('/financial-accounts/{account}/reactivate', 'reactivate');
+            Route::get('/financial-accounts/{account}/events', 'events')->middleware('can:financial_accounts.manage,account');
+            Route::get('/financial-accounts/{account}/assignments', 'assignments')->middleware('can:financial_accounts.manage,account');
+            Route::post('/financial-accounts/{account}/assignments', 'assign');
+            Route::post('/financial-accounts/{account}/opening-balance', 'openingBalance');
+            Route::post('/financial-account-assignments/{assignment}/end', 'endAssignment');
+        });
+
+        Route::controller(FinancialCategoryController::class)->prefix('/financial-categories')->group(function () {
+            Route::get('/', 'index');
+            Route::post('/', 'store');
+            Route::patch('/{category}', 'update');
+        });
+
+        Route::controller(FinancialTransactionController::class)->prefix('/financial-transactions')->group(function () {
+            Route::get('/', 'index')->middleware('can:financial_transactions.view');
+            Route::get('/{transaction}', 'show')->middleware('can:financial_transactions.view');
+            Route::post('/', 'store');
+            Route::patch('/{transaction}', 'update');
+            Route::post('/{transaction}/post', 'post');
+            Route::post('/{transaction}/reverse', 'reverse');
+            Route::post('/{transaction}/cancel', 'cancel');
+        });
+        Route::controller(FinancialDocumentController::class)->group(function () {
+            Route::post('/financial-transactions/{transaction}/documents', 'store')->middleware('throttle:documents');
+            Route::get('/financial-transactions/{transaction}/documents', 'index')->middleware(['can:financial_transactions.view', 'can:financial_documents.view']);
+            // Authorized by the service, because refusals are recorded.
+            Route::get('/financial-documents/{document}/download', 'download')->whereUuid('document')->middleware('throttle:document-downloads');
+            Route::get('/financial-documents/{document}/history', 'history')->whereUuid('document')->middleware(['can:financial_transactions.view', 'can:financial_documents.view']);
+            Route::post('/financial-documents/{document}/sensitivity', 'sensitivity')->whereUuid('document');
+            Route::get('/financial-documents/scanning', 'scanning')->middleware('can:financial_documents.manage_rules');
+        });
+        Route::controller(FinancialEvidenceController::class)->group(function () {
+            // Decisions and rules are authorized by their services.
+            Route::post('/financial-documents/{document}/accept', 'accept')->whereUuid('document');
+            Route::post('/financial-documents/{document}/reject', 'reject')->whereUuid('document');
+            Route::post('/financial-documents/{document}/withdraw', 'withdraw')->whereUuid('document');
+            Route::get('/financial-documents/missing', 'missing')->middleware(['can:financial_transactions.view', 'can:financial_documents.view']);
+            Route::get('/financial-transactions/{transaction}/evidence', 'show')->middleware('can:financial_transactions.view');
+            Route::get('/financial-document-rules', 'rules');
+            Route::post('/financial-document-rules', 'addRule');
+        });
+        // Authorized by the service.
+        Route::controller(DocumentKeepingController::class)->group(function () {
+            Route::post('/financial-documents/{document}/remove', 'remove')->whereUuid('document');
+            Route::post('/financial-documents/{document}/restore', 'restore')->whereUuid('document');
+            Route::post('/financial-documents/{document}/deletion', 'requestDeletion')->whereUuid('document');
+            Route::post('/financial-documents/{document}/deletion/confirm', 'confirmDeletion')->whereUuid('document');
+            Route::post('/financial-documents/{document}/deletion/decline', 'declineDeletion')->whereUuid('document');
+            Route::get('/financial-documents/deletion-requests', 'deletionRequests');
+            Route::get('/financial-documents/past-period', 'pastPeriod');
+            Route::get('/financial-transactions/{transaction}/document-hold', 'holds');
+            Route::post('/financial-transactions/{transaction}/document-hold', 'hold');
+            Route::get('/financial-document-periods', 'periods');
+            Route::post('/financial-document-periods', 'setPeriod');
+        });
+        Route::controller(FinancialSetupController::class)->prefix('/financial-setup')->group(function () {
+            Route::get('/', 'show');
+            Route::post('/', 'store');
+        });
+        Route::controller(FinancialClosingController::class)->prefix('/financial-closings')->group(function () {
+            Route::get('/', 'index');
+            Route::post('/', 'close');
+            Route::post('/reopen', 'reopen');
+        });
+        Route::post('/financial-transfers', [FinancialTransactionController::class, 'storeTransfer']);
     });
+});
+
+// Read-only, and from one moment: a report asks several questions whose answers must fit together.
+Route::middleware(['tenant:snapshot', 'auth', 'auth.session'])->controller(FinancialReportController::class)->group(function () {
+    Route::get('/financial-accounts/{account}/statement', 'statement');
+    Route::get('/financial-reports/balances', 'balances');
+    Route::get('/financial-reports/income', 'income');
+    Route::get('/financial-reports/expenses', 'expenses');
+    Route::get('/financial-reports/assistance-payments', 'assistancePayments');
+    Route::get('/financial-reports/summary', 'summary');
 });
