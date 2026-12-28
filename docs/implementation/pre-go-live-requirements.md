@@ -2,6 +2,12 @@
 
 Not for real organizations until these are done. Each needs its own change and review.
 
+- [P1](#p1-an-approval-needs-decisions-also-in-postgresql): an approval needs decisions, also in PostgreSQL. **Open**
+- [P2](#p2-rights-for-ordinary-transactions-also-in-postgresql): rights for ordinary transactions, also in PostgreSQL. **Open**
+- [P3](#p3-answers-from-an-accountant-and-a-lawyer): answers from an accountant and a lawyer. **Open**, 0 of 14
+
+These are not all. The [decision record for pull request 6](pr-6-merge-decision-record.md#what-still-prohibits-production-use) lists the other conditions.
+
 ## P1. An approval needs decisions, also in PostgreSQL
 
 Found in the review of the author-approval fix. It was there before that fix, and is not part of it.
@@ -122,3 +128,62 @@ someone a role. The conditions above would accept both.
 
 Before go-live, the owner of the platform has to decide how to prevent this, or accept it in writing. Do not call P1 done
 without that decision.
+
+## P2. Rights for ordinary transactions, also in PostgreSQL
+
+Known from the reviews of Milestone 6, and shown by step 4.5 of the review checklist for pull request 6.
+
+**Now:** for income, expenses, transfers, opening balances and reversals, only the application checks that the person has the permission, access to the branch, and access to the account. With direct SQL as `charity_app`, a transaction can be
+posted in the name of someone without any permission for finance. PostgreSQL does enforce the organization, balances, closed books, unchangeable posted transactions, and that someone else posts what was recorded (income excepted). For payments of
+assistance and for steps on documents, it checks the rights of the named person as well.
+
+**Reach:** no path of the application is known to do this. It would take a defect in new code, an SQL injection, or someone who knows the password of `charity_app`.
+
+### Required before financial operations in production
+
+**None of this exists yet.** It needs a design, an approval and a change of its own.
+
+- PostgreSQL accepts recording and posting such a transaction only in the name of an active user who could do it in the application at that moment: with the permission for it, access to the branch, and access to **every** account that the transaction
+  uses. For a transfer, that is both.
+- The rules that exist already stay as strict as they are.
+
+**Evidence**, all of it, before P2 is called done:
+
+- [ ] For each kind of transaction, and for each of the three rights, a test that tries it with direct SQL as `charity_app`, not as the owner role or a superuser, and is refused by PostgreSQL.
+- [ ] Each of these tests fails when its protection is removed.
+- [ ] The application's own ways still work, also when two people act at once.
+- [ ] Someone who did not write the change has tested and reviewed it.
+
+**What this cannot prevent:** as in [P1](#what-these-cannot-prevent), PostgreSQL knows only the name that the application gives, not who is really signed in. Direct SQL could still name someone who does have the rights. The owner decides how to prevent
+this, or accepts it in writing.
+
+## P3. Answers from an accountant and a lawyer
+
+From section 9 of the review checklist for pull request 6. **All were unanswered on 2026-12-28.** "Now" is what the code or the guides do, not professional advice.
+
+Until the answers that bear on it are here and the owner has reviewed them, these stay blocked: operations with real money, relying on scanned receipts instead of the originals, and deployment to production. A question is answered only when
+the answer, who gave it, and the date are entered, and closed only when the owner has reviewed it. If an answer asks for a change, that is work of its own.
+
+**Accountant**
+
+| | Question | Now | Answer, name, date | Reviewed by the owner | Status |
+|---|---|---|---|---|---|
+| ACC-1 | Is it enough to record income, expenses and transfers for each account, without a ledger with two sides? | Yes, by design | | | **Open** |
+| ACC-2 | When is assistance an expense? | On the day it is handed out, not when it is approved | | | **Open** |
+| ACC-3 | How are vouchers bought in advance recorded? | Buying is a transfer, handing one out is the expense. A discount is income | | | **Open** |
+| ACC-4 | Must Zakat and donations for a fixed purpose be kept apart? | Only with separate accounts or categories. Nothing stops them from being mixed | | | **Open** |
+| ACC-5 | What happens to a mistake in a closed month? | It stays there. The correction has the first open day as its date | | | **Open** |
+| ACC-6 | May one person record and post income alone? | Yes. Everything else needs two, except paying out approved assistance | | | **Open** |
+| ACC-7 | After a restore, how is money recorded whose delivery cannot be recorded again? | As an expense in a category of its own | | | **Open** |
+| ACC-8 | From which amount must a receipt be accepted before an expense is posted? | Each organization decides. Without a rule, never | | | **Open** |
+
+**Lawyer**
+
+| | Question | Now | Answer, name, date | Reviewed by the owner | Status |
+|---|---|---|---|---|---|
+| LAW-1 | How long must receipts be kept? | At least 5 full years after the year of the transaction. Nothing is deleted by itself at the end | | | **Open** |
+| LAW-2 | Are scanned copies enough? | Not known. **Keep the paper originals** | | | **Open** |
+| LAW-3 | Which licences does Law 151 on personal data require? | Not known | | | **Open** |
+| LAW-4 | In which country may the server and the backups be? | Not decided. This concerns the whole platform | | | **Open** |
+| LAW-5 | What must a charity tell people whose names are on receipts? | Not decided | | | **Open** |
+| LAW-6 | May evidence be deleted early, if two people agree? | Yes, for example a file that must not be there. The record that it existed stays | | | **Open** |
