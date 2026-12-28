@@ -59,7 +59,8 @@ Laravel's own session guard, with no extra package. There are no pages yet, only
 
 1. `POST /login` checks the password. The role `charity_auth` then opens a sign-in with a new random secret. PostgreSQL keeps
    its SHA-256 hash in `user_sign_ins`; the secret is only in the session on the server, never in the browser. So `SESSION_DRIVER` must be `file`, `redis` or
-   `memcached`: the application does not start with another, such as `database`, where `charity_app` could read everyone's secrets.
+   `memcached`, and `SESSION_STORE` empty or a store of the last two kinds. With another, such as `database`, where `charity_app` could read
+   everyone's secrets, every web request ends with an error.
 2. For each request, the middleware `signed-in` sets the secret as `app.sign_in`, for that transaction only, and ends the session
    if PostgreSQL does not name the same person. **Every route with `auth` needs `signed-in` too**; `SignInTest` checks that.
 3. In SQL, `current_actor()` returns the person, or null. The sign-in must be open, the person and the organization active, and
@@ -95,11 +96,11 @@ It works while the application is open, except that **everyone has to sign in ag
    GRANT CONNECT ON DATABASE charity TO charity_auth;
    ```
 
-   Do not make it a member of another role, or the migration is refused.
+   Do not give it other rights, make it a member of another role, or let others be members of it: the migration refuses that.
 
 2. Set `DB_AUTH_PASSWORD` in `.env` on every web server. Unlike the owner's, it belongs there. `DB_AUTH_USERNAME` is needed only if
-   the role has another name, also where migrations are run. Check that `SESSION_DRIVER` there is `file`, `redis` or `memcached`.
-3. Migrate: `php artisan migrate --database=pgsql_owner --force`. Old code goes on working. If it ends with "lock timeout", nothing was changed: run it again at a quieter time.
+   the role has another name, also where migrations are run. Check that `SESSION_DRIVER` there is `file`, `redis` or `memcached`, and that `SESSION_STORE` is not set.
+3. Migrate: `php artisan migrate --database=pgsql_owner --force`. Old code goes on working. If it ends with "lock timeout", nothing was changed: run it again at a quieter time. It waits up to 10 seconds for each table that it needs.
 4. Put the new code on every web server, and run `php artisan config:cache` again if you store the configuration.
 
 **Going back:** put the old code on every web server. That is enough: it works with the new tables, and no password is lost.
@@ -107,9 +108,10 @@ It works while the application is open, except that **everyone has to sign in ag
 Only if the tables must go as well, and only **after** every server has the old code, because the new one cannot sign anyone in without them. Do it from a
 copy of the **new** version. The old one does not have these migrations: it says "Migration not found", changes nothing and still ends without an error.
 
-1. `php artisan migrate:status --database=pgsql_owner` must show `2027_01_13_000001_prove_who_is_signed_in` and `2027_01_14_000001_end_sign_ins_on_time` as the last two.
-2. `php artisan migrate:rollback --database=pgsql_owner --step=2 --force` must show `DONE` for both. If the second ends with "lock timeout", only the first is gone: at a quieter time, run it again with `--step=1`. `--step=2`
-   would then also undo the migration before these.
+1. `php artisan migrate:status --database=pgsql_owner` must show `2027_01_13_000001_prove_who_is_signed_in`, `2027_01_14_000001_end_sign_ins_on_time` and
+   `2027_01_15_000001_check_who_signs_people_in` as the last three.
+2. `php artisan migrate:rollback --database=pgsql_owner --step=3 --force` must show `DONE` for all three. It waits up to 10 seconds for each table that it needs. If the last ends with "lock timeout", only the
+   other two are gone: at a quieter time, run it again with `--step=1`. `--step=3` would then also undo migrations before these.
 
 **After restoring a backup**, end the sign-ins it brings back; see [going back to a backup](assistance.md#going-back-to-a-backup).
 

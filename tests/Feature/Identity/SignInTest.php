@@ -6,6 +6,7 @@ use App\Domain\Identity\IdentityServiceProvider;
 use App\Domain\Identity\Models\User;
 use App\Domain\Identity\Services\SignIns;
 use App\Domain\Identity\Services\UserService;
+use App\Domain\Identity\SessionStorage;
 use App\Domain\Tenancy\Models\Tenant;
 use App\Domain\Tenancy\TenantDatabaseContext;
 use Closure;
@@ -13,6 +14,8 @@ use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Str;
+use ReflectionProperty;
 use RuntimeException;
 use Tests\Feature\RunsConcurrently;
 
@@ -256,22 +259,32 @@ class SignInTest extends IdentityTestCase
 
     public function test_sessions_cannot_be_kept_where_the_secret_would_be_exposed(): void
     {
-        $boot = function (string $driver): void {
-            config(['session.driver' => $driver]);
-            (new IdentityServiceProvider($this->app))->boot();
-        };
-        $boot('file');
+        $provider = new IdentityServiceProvider($this->app);
+        $console = new ReflectionProperty($this->app, 'isRunningInConsole');
+        $this->assertStringContainsString("env('SESSION_DRIVER', 'file')", file_get_contents(config_path('session.php')));
 
-        foreach (['database', 'cookie'] as $driver) {
+        // The driver, and the store of the cache that those of the cache use.
+        foreach ([['file', null], ['redis', null], ['memcached', null], ['redis', 'memcached'], ['file', 'database']] as [$driver, $store]) {
+            config(['session.driver' => $driver, 'session.store' => $store]);
+            SessionStorage::ensurePrivate();
+        }
+
+        foreach ([['database', null], ['cookie', null], ['dynamodb', null], [null, null], ['redis', 'database'], ['memcached', 'database'], ['redis', 'unknown']] as [$driver, $store]) {
+            config(['session.driver' => $driver, 'session.store' => $store]);
+            // Artisan must work, to be able to clear a stored configuration.
+            $console->setValue($this->app, true);
+            $provider->boot();
+            $console->setValue($this->app, false);
+
             try {
-                $boot($driver);
-                $this->fail("Accepted {$driver}.");
+                $provider->boot();
+                $this->fail("Accepted {$driver} {$store}.");
             } catch (RuntimeException $e) {
                 $this->assertStringContainsString('SESSION_DRIVER', $e->getMessage());
             }
         }
 
-        $this->assertStringContainsString("env('SESSION_DRIVER', 'file')", file_get_contents(config_path('session.php')));
+        $console->setValue($this->app, true);
     }
 
     public function test_signing_in_again_ends_the_earlier_sign_in(): void
@@ -410,19 +423,48 @@ class SignInTest extends IdentityTestCase
         $this->assertSame($this->user->id, $this->actor($this->openSignIn($this->user)));
     }
 
-    public function test_the_migration_refuses_a_role_that_the_application_could_use(): void
+    public function test_the_migrations_refuse_a_role_that_others_could_use_or_with_more_rights(): void
     {
-        $migration = require database_path(self::MIGRATION);
+        $normal = config('database.connections.pgsql_auth.username');
+        $administrator = $this->owner()->scalar('select rolname from pg_roles where rolsuper order by oid limit 1');
 
-        // The first comes with PostgreSQL and is a member of other roles, so it has their rights too.
-        foreach (['pg_monitor', 'no_such_role', DB::getConfig('username'), $this->owner()->getConfig('username'), config('database.connections.pgsql_scanner.username')] as $name) {
-            config(['database.connections.pgsql_auth.username' => $name]);
+        // pg_monitor comes with PostgreSQL and is a member of other roles, so it has their rights too.
+        foreach (['no_such_role', $administrator, 'pg_monitor', DB::getConfig('username'), $this->owner()->getConfig('username'), config('database.connections.pgsql_scanner.username')] as $name) {
+            $this->assertRoleIsRefused($name);
+        }
+
+        // The owner cannot create such roles, so it is shown a different list of them: first that a member of this one can sign in.
+        $this->assertRoleIsRefused('pg_read_all_settings', "case when rolname = 'pg_monitor' then true else rolcanlogin end as rolcanlogin");
+
+        foreach (['rolsuper', 'rolbypassrls', 'rolcreaterole', 'rolcreatedb', 'rolreplication'] as $right) {
+            $this->assertRoleIsRefused($normal, "case when rolname = '{$normal}' then true else {$right} end as {$right}");
+        }
+
+        config(['database.connections.pgsql_auth.username' => $normal]);
+        DB::usingConnection('pgsql_owner', fn () => (require database_path('migrations/2027_01_15_000001_check_who_signs_people_in.php'))->up());
+    }
+
+    /** By the migration that needs it, and by the one that checks databases of earlier versions. */
+    private function assertRoleIsRefused(string $name, ?string $pretended = null): void
+    {
+        config(['database.connections.pgsql_auth.username' => $name]);
+
+        foreach ([self::MIGRATION, 'migrations/2027_01_15_000001_check_who_signs_people_in.php'] as $file) {
+            $this->owner()->beginTransaction();
 
             try {
-                DB::usingConnection('pgsql_owner', fn () => DB::transaction(fn () => $migration->up()));
-                $this->fail("Accepted {$name}.");
+                if ($pretended !== null) {
+                    $columns = array_diff(['oid', 'rolname', 'rolsuper', 'rolbypassrls', 'rolcreaterole', 'rolcreatedb', 'rolreplication', 'rolcanlogin'], [Str::afterLast($pretended, ' ')]);
+                    $this->owner()->statement('create temporary view pg_roles as select '.implode(', ', $columns).", {$pretended} from pg_catalog.pg_roles");
+                    $this->owner()->statement('set local search_path = pg_temp, pg_catalog, public');
+                }
+
+                DB::usingConnection('pgsql_owner', fn () => (require database_path($file))->up());
+                $this->fail("Accepted {$name} {$pretended}.");
             } catch (RuntimeException $e) {
                 $this->assertStringContainsString("\"{$name}\", which signs people in", $e->getMessage());
+            } finally {
+                $this->owner()->rollBack();
             }
         }
     }

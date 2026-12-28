@@ -15,17 +15,14 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
-use RuntimeException;
 
 class IdentityServiceProvider extends ServiceProvider
 {
-    /** Where the runtime role of the database cannot read sessions, nor the browser. They hold the secrets of sign-ins. */
-    private const SESSION_DRIVERS = ['array', 'file', 'memcached', 'redis'];
-
     public function boot(): void
     {
-        if (! in_array(config('session.driver'), self::SESSION_DRIVERS, true)) {
-            throw new RuntimeException('SESSION_DRIVER must be one of: '.implode(', ', self::SESSION_DRIVERS).'. See docs/iam-architecture.md.');
+        // Not for artisan, which has no sessions, and has to be able to clear a stored configuration that is wrong.
+        if (! $this->app->runningInConsole()) {
+            SessionStorage::ensurePrivate();
         }
 
         Auth::provider('active-users', fn (Application $app, array $config) => $app->make(
