@@ -33,7 +33,7 @@ class RowLevelSecurityTest extends TenancyTestCase
             SQL);
 
         $this->assertSame([
-            'approval_action_items', 'approval_actions', 'approval_requests', 'approval_workflow_steps',
+            'access_changes', 'approval_action_items', 'approval_actions', 'approval_requests', 'approval_workflow_steps',
             'approval_workflow_versions', 'approval_workflows', 'assessment_criteria',
             'assessment_criterion_versions', 'assessment_values', 'assistance_allocation_releases', 'assistance_allocations',
             'assistance_approved_items', 'assistance_distribution_items', 'assistance_distributions',

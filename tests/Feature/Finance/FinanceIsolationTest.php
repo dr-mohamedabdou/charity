@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Finance;
 
+use App\Domain\Identity\Models\User;
 use App\Domain\Tenancy\Models\Tenant;
 use Closure;
 use DateTimeImmutable;
@@ -28,8 +29,8 @@ class FinanceIsolationTest extends FinanceTestCase
     {
         parent::setUp();
 
-        $this->a = $this->build($this->tenantA, 'A1', $this->admin->id);
-        $this->b = $this->build($this->tenantB, 'B1', $this->createUser($this->tenantB, 'b@b.test')->id);
+        $this->a = $this->build($this->tenantA, 'A1', $this->admin);
+        $this->b = $this->build($this->tenantB, 'B1', $this->createAdministrator($this->tenantB, 'b@b.test'));
     }
 
     public function test_rows_are_visible_only_to_their_tenant(): void
@@ -197,12 +198,13 @@ class FinanceIsolationTest extends FinanceTestCase
         $this->assertSame(range(1, 6), $this->inA(fn () => DB::table('financial_transactions')->where('status', 'posted')->orderBy('transaction_number')->pluck('transaction_number')->all())());
 
         $this->inA(function () {
+            $this->presentSignIn($this->admin);
             $ended = fn () => DB::table('financial_account_assignments')->where('id', $this->a['financial_account_assignments']['id']);
             $this->assertSame(1, $ended()->update(['ended_at' => now(), 'ended_by_user_id' => $this->admin->id]));
             $this->assertSame(0, $ended()->update(['ended_at' => null, 'ended_by_user_id' => null]));
         })();
         $second = $this->assignTo($box, $this->poster);
-        $this->assertSqlState(self::CHECK, $this->inA(fn () => DB::table('financial_account_assignments')->where('id', $second->id)->update(['ended_at' => now()])));
+        $this->assertSqlState(self::CHECK, fn () => $this->prepare($this->tenantA, fn () => DB::table('financial_account_assignments')->where('id', $second->id)->update(['ended_at' => now()])));
     }
 
     public function test_a_reversal_mirrors_its_original(): void
@@ -392,7 +394,7 @@ class FinanceIsolationTest extends FinanceTestCase
         }
     }
 
-    private function build(Tenant $tenant, string $branch, string $user): array
+    private function build(Tenant $tenant, string $branch, User $user): array
     {
         return $this->withDatabaseTenant($tenant, function () use ($tenant, $branch, $user) {
             $rows = [];
@@ -403,16 +405,17 @@ class FinanceIsolationTest extends FinanceTestCase
                 return $rows[$table]['id'];
             };
             $account = $add('financial_accounts', ['branch_id' => $this->branches[$branch], 'code' => 'FIXED', 'name' => 'n', 'type' => 'cashbox', 'currency' => 'EGP']);
-            $add('financial_account_assignments', ['financial_account_id' => $account, 'user_id' => $user, 'is_custodian' => true, 'assigned_by_user_id' => $user]);
-            $add('financial_account_events', ['financial_account_id' => $account, 'event' => 'created', 'actor_user_id' => $user]);
+            $this->presentSignIn($user);
+            $add('financial_account_assignments', ['financial_account_id' => $account, 'user_id' => $user->id, 'is_custodian' => true, 'assigned_by_user_id' => $user->id]);
+            $add('financial_account_events', ['financial_account_id' => $account, 'event' => 'created', 'actor_user_id' => $user->id]);
             $category = $add('financial_categories', ['code' => 'FIXED', 'name' => 'n', 'direction' => 'income']);
-            $add('financial_closings', ['closed_through' => '2026-01-31', 'closed_by_user_id' => $user]);
+            $add('financial_closings', ['closed_through' => '2026-01-31', 'closed_by_user_id' => $user->id]);
             $expense = DB::table('financial_categories')->insertGetId(['tenant_id' => $tenant->id, 'code' => 'AID', 'name' => 'n', 'direction' => 'expense']);
-            $add('financial_setups', ['starts_on' => '2026-02-01', 'assistance_category_id' => $expense, 'refund_category_id' => $category, 'set_up_by_user_id' => $user]);
+            $add('financial_setups', ['starts_on' => '2026-02-01', 'assistance_category_id' => $expense, 'refund_category_id' => $category, 'set_up_by_user_id' => $user->id]);
             $transaction = $add('financial_transactions', ['type' => 'income', 'transaction_date' => '2026-06-10', 'amount' => 5, 'currency' => 'EGP', 'source_account_id' => null,
-                'destination_account_id' => $account, 'category_id' => $category, 'client_reference' => (string) Str::uuid(), 'recorded_by_user_id' => $user]);
+                'destination_account_id' => $account, 'category_id' => $category, 'client_reference' => (string) Str::uuid(), 'recorded_by_user_id' => $user->id]);
             // Income may be posted by whoever received it.
-            DB::table('financial_transactions')->where('id', $transaction)->update(['status' => 'posted', 'transaction_number' => 1, 'posted_by_user_id' => $user, 'posted_at' => now()]);
+            DB::table('financial_transactions')->where('id', $transaction)->update(['status' => 'posted', 'transaction_number' => 1, 'posted_by_user_id' => $user->id, 'posted_at' => now()]);
 
             return $rows;
         });
@@ -420,7 +423,11 @@ class FinanceIsolationTest extends FinanceTestCase
 
     private function inA(Closure $callback): Closure
     {
-        return fn () => $this->withDatabaseTenant($this->tenantA, $callback);
+        return fn () => $this->withDatabaseTenant($this->tenantA, function () use ($callback) {
+            $this->presentSignIn($this->admin);
+
+            return $callback();
+        });
     }
 
     private function insert(string $table, array $row): Closure

@@ -100,10 +100,14 @@ class RoleService
         $added = $wanted->diffKeys($current);
         $removed = $current->diffKeys($wanted);
 
-        DB::table('role_permissions')->where('role_id', $role->id)->whereIn('permission_id', $removed->values())->delete();
         DB::table('role_permissions')->insertOrIgnore($added->values()->map(fn (string $id) => [
             'tenant_id' => $role->tenant_id, 'role_id' => $role->id, 'permission_id' => $id,
         ])->all());
+
+        // PostgreSQL checks each of them. If it is the actor's own role, the right to do this goes last.
+        foreach ($removed->partition(fn (string $id, string $code) => $code !== 'roles.manage') as $part) {
+            DB::table('role_permissions')->where('role_id', $role->id)->whereIn('permission_id', $part->values())->delete();
+        }
 
         if ($added->isNotEmpty() || $removed->isNotEmpty()) {
             $this->log->changed('role.permissions_changed', [

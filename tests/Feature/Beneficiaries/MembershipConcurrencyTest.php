@@ -86,7 +86,7 @@ class MembershipConcurrencyTest extends BeneficiariesTestCase
         $person = $this->beneficiary('P1');
         $family = $this->family('F1');
 
-        $moving = $this->connect();
+        $moving = $this->connectAs($this->admin);
         pg_query_params($moving, 'update beneficiaries set branch_id = $1', [$this->branches['A2']]);
         $process = $this->startProcess('assign', $family->id, $person->id);
         $this->waitUntilBlocked(1);

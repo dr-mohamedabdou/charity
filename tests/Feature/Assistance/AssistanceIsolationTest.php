@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Assistance;
 
+use App\Domain\Identity\Models\User;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -26,10 +27,13 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
 
     private array $b;
 
+    private User $adminB;
+
     protected function setUp(): void
     {
         parent::setUp();
 
+        $this->adminB = $this->createAdministrator($this->tenantB, 'admin@b.test');
         $people = fn ($tenant, $key) => array_map(fn ($name) => $this->createUser($tenant, "{$name}@{$key}.test")->id, ['submitter' => 'submitter', 'first' => 'first', 'second' => 'second']);
         $role = fn ($tenant) => $this->asTenant($tenant, fn () => $this->createRole('approver', ['assistance_requests.approve'])->id);
 
@@ -41,6 +45,8 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
     private function build($tenant, string $familyId, array $people, string $roleId, string $until = 'delivered'): array
     {
         return $this->withDatabaseTenant($tenant, function () use ($tenant, $familyId, $people, $roleId, $until) {
+            $administrator = $tenant->is($this->tenantA) ? $this->admin : $this->adminB;
+            $this->presentSignIn($administrator);
             $rows = ['people' => $people, 'role' => $roleId, 'family' => $familyId];
             $add = function (string $table, array $row, ?string $as = null) use (&$rows, $tenant): string {
                 $row = ['id' => (string) Str::uuid(), 'tenant_id' => $tenant->id, ...$row];
@@ -60,7 +66,7 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
             $second = $add('approval_workflow_steps', ['workflow_version_id' => $version, 'step_order' => 2, 'name' => 'n', 'role_id' => $roleId], 'second_step');
             $first = $add('approval_workflow_steps', ['workflow_version_id' => $version, 'step_order' => 1, 'name' => 'n', 'role_id' => $roleId]);
             if ($until !== 'workflow') {
-                $set('approval_workflow_versions', ['published_at' => now(), 'published_by_user_id' => $people['first']]);
+                $set('approval_workflow_versions', ['published_at' => now(), 'published_by_user_id' => $administrator->id]);
             }
 
             $request = $add('assistance_requests', ['family_id' => $familyId, 'beneficiary_id' => null, 'assistance_type_id' => $type, 'assistance_type_name' => 'n', 'created_by_user_id' => $people['submitter']]);
@@ -646,7 +652,11 @@ class AssistanceIsolationTest extends SocialAssessmentTestCase
 
     private function inTenantA(\Closure $callback): \Closure
     {
-        return fn () => $this->withDatabaseTenant($this->tenantA, $callback);
+        return fn () => $this->withDatabaseTenant($this->tenantA, function () use ($callback) {
+            $this->presentSignIn($this->admin);
+
+            return $callback();
+        });
     }
 
     private function insert(string $table, array $row): \Closure

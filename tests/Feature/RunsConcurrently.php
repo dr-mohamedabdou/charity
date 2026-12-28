@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Domain\Identity\Models\User;
 use Error;
 use Illuminate\Support\Facades\DB;
 use PgSql\Connection;
@@ -44,6 +45,15 @@ trait RunsConcurrently
         $this->connections[] = $connection;
         pg_query($connection, 'begin');
         pg_query_params($connection, "select set_config('app.current_tenant_id', $1, true)", [$this->tenantA->id]);
+
+        return $connection;
+    }
+
+    /** The same, or the one given, signed in as this person. */
+    private function connectAs(User $user, ?Connection $connection = null): Connection
+    {
+        $connection ??= $this->connect();
+        pg_query_params($connection, "select set_config('app.sign_in', $1, true)", [$this->openSignIn($user)]);
 
         return $connection;
     }

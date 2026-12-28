@@ -11,9 +11,9 @@ class SessionStorage
     {
         $driver = config('session.driver');
 
-        // These two keep sessions in a store of the cache, which can be any, also one in the database.
-        if (in_array($driver, ['memcached', 'redis'], true)) {
-            $driver = config('cache.stores.'.(config('session.store') ?: $driver).'.driver');
+        // These two keep sessions in a store of the cache, which could be any, also one in the database or one they do not work with.
+        if (in_array($driver, ['memcached', 'redis'], true) && config('cache.stores.'.(config('session.store') ?: $driver).'.driver') !== $driver) {
+            $driver = null;
         }
 
         // "array" keeps nothing between requests; tests use it.

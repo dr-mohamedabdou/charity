@@ -24,6 +24,7 @@ class IdentityProvisioner
     public function __construct(
         private readonly TenantDatabaseContext $database,
         private readonly SecurityLog $log,
+        private readonly SignIns $signIns,
     ) {}
 
     /** Writes the catalogue and gives new permissions to each active tenant's administrator role. */
@@ -66,7 +67,8 @@ class IdentityProvisioner
             $this->grantEverything($role);
 
             $user = new User(['name' => $name, 'email' => $email]);
-            $user->forceFill(['password' => $password, 'organization_wide_access' => true])->save();
+            $user->forceFill(['organization_wide_access' => true])->save();
+            $this->signIns->setPassword($user, $password);
 
             DB::table('user_roles')->insert([
                 'tenant_id' => $user->tenant_id, 'user_id' => $user->id, 'role_id' => $role->id,

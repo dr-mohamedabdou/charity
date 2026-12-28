@@ -243,7 +243,7 @@ class PaymentIsolationTest extends PaymentTestCase
         $all = ['assistance_distributions.record', 'financial_transactions.record_expense', 'financial_accounts.oversee'];
         $user = fn (array $permissions, array $branches = ['A1'], array $attributes = []) => $this->createUser($this->tenantA, uniqid().'@a.test', $permissions, $branches, $attributes);
         $pays = fn (User $user, array $payment = []) => $this->write(['recorded_by_user_id' => $user->id], ['recorded_by_user_id' => $user->id, ...$payment]);
-        $assign = fn (FinancialAccount $account, User $user, ?string $endedAt = null) => $this->withDatabaseTenant($this->tenantA, function () use ($account, $user, $endedAt) {
+        $assign = fn (FinancialAccount $account, User $user, ?string $endedAt = null) => $this->prepare($this->tenantA, function () use ($account, $user, $endedAt) {
             $id = (string) Str::uuid();
             DB::table('financial_account_assignments')->insert(['id' => $id, 'tenant_id' => $this->tenantA->id, 'financial_account_id' => $account->id, 'user_id' => $user->id, 'assigned_by_user_id' => $this->admin->id]);
             if ($endedAt !== null) {
@@ -283,7 +283,7 @@ class PaymentIsolationTest extends PaymentTestCase
             $this->assertRefused("taking back {$i}", fn () => $this->takeBack($delivery, $payment, ['reversed_by_user_id' => $person->id], ['recorded_by_user_id' => $person->id]));
         }
         // The rights of whoever paid no longer matter then.
-        $this->withDatabaseTenant($this->tenantA, fn () => DB::table('users')->where('id', $this->payer->id)->update(['is_active' => false]));
+        $this->prepare($this->tenantA, fn () => DB::table('users')->where('id', $this->payer->id)->update(['is_active' => false]));
         $this->takeBack($delivery, $payment);
     }
 
@@ -507,7 +507,7 @@ class PaymentIsolationTest extends PaymentTestCase
     {
         $this->asTenant($this->tenantA, fn () => $this->attachRole($user, $this->createRole('all-'.uniqid(), ['assistance_distributions.record', 'assistance_distributions.reverse',
             'financial_transactions.record_expense', 'financial_transactions.reverse', 'financial_accounts.oversee'])));
-        $this->withDatabaseTenant($this->tenantA, fn () => DB::table('user_branch_access')->insertOrIgnore(['tenant_id' => $this->tenantA->id, 'user_id' => $user->id, 'branch_id' => $this->branches['A1']]));
+        $this->prepare($this->tenantA, fn () => DB::table('user_branch_access')->insertOrIgnore(['tenant_id' => $this->tenantA->id, 'user_id' => $user->id, 'branch_id' => $this->branches['A1']]));
     }
 
     /** A delivery of 10, by default in cash and correctly paid. @return array{string, ?string} */

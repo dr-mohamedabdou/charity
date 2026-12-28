@@ -4,6 +4,7 @@ namespace App\Domain\Identity\Services;
 
 use App\Domain\Identity\Models\User;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
@@ -16,6 +17,7 @@ class UserService
     public function __construct(
         private readonly AccessControl $access,
         private readonly SecurityLog $log,
+        private readonly SignIns $signIns,
     ) {}
 
     /** Creates a user limited to the given branches. Without any, the actor needs organization-wide access. */
@@ -35,11 +37,12 @@ class UserService
 
         return DB::transaction(function () use ($actor, $data, $branchId, $branchIds) {
             $user = new User(['name' => $data['name'], 'email' => $data['email']]);
-            $user->forceFill(['password' => $data['password'], 'branch_id' => $branchId])->save();
+            $user->forceFill(['branch_id' => $branchId])->save();
 
             DB::table('user_branch_access')->insert(array_map(fn (string $id) => [
                 'tenant_id' => $user->tenant_id, 'user_id' => $user->id, 'branch_id' => $id,
             ], $branchIds));
+            $this->signIns->setPassword($user, $data['password']);
 
             $this->log->changed('user.created', [
                 'actor_id' => $actor->id, 'user_id' => $user->id, 'branch_ids' => $branchIds,
@@ -61,9 +64,15 @@ class UserService
         }
 
         return DB::transaction(function () use ($actor, $user, $data) {
-            $user->forceFill($data)->save();
+            $user->forceFill(Arr::except($data, 'password'))->save();
+
+            if (isset($data['password'])) {
+                $this->signIns->setPassword($user, $data['password']);
+            }
+
             $this->log->changed('user.updated', [
-                'actor_id' => $actor->id, 'user_id' => $user->id, 'fields' => array_keys($user->getChanges()),
+                'actor_id' => $actor->id, 'user_id' => $user->id,
+                'fields' => [...array_keys($user->getChanges()), ...(isset($data['password']) ? ['password'] : [])],
             ]);
 
             return $user;

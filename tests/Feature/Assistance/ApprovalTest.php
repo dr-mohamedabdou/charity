@@ -41,7 +41,7 @@ class ApprovalTest extends AssistanceTestCase
         // The permission still comes from another role, but the step's role is off.
         $this->asTenant($this->tenantA, fn () => $this->attachRole($this->checker, $this->createRole('extra', ['assistance_requests.approve'])));
         $role = $this->roleOf($this->checker);
-        $this->withDatabaseTenant($this->tenantA, fn () => DB::table('roles')->where('id', $role)->update(['is_active' => false]));
+        $this->prepare($this->tenantA, fn () => DB::table('roles')->where('id', $role)->update(['is_active' => false]));
         $this->assertForbidden(fn () => $this->decideStep($this->checker, $request));
         $this->assertSame([], $this->pending($this->checker));
     }

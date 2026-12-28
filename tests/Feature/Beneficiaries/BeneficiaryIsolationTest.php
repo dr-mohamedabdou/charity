@@ -145,7 +145,12 @@ class BeneficiaryIsolationTest extends BeneficiariesTestCase
         $row = ['tenant_id' => $this->tenantA->id, 'started_at' => '2024-01-01'];
         $personThere = $this->beneficiary('P2', 'A2')->id;
         $personHere = $this->beneficiary('P3')->id;
-        $inTenant = fn (callable $callback) => fn () => $this->withDatabaseTenant($this->tenantA, $callback);
+        // As someone who may move them, so that only the constraints refuse.
+        $inTenant = fn (callable $callback) => fn () => $this->withDatabaseTenant($this->tenantA, function () use ($callback) {
+            $this->presentSignIn($this->admin);
+
+            return $callback();
+        });
 
         // Whichever branch the membership claims, one side does not match.
         foreach ([[$personThere, $here], [$personThere, $there], [$personHere, $there]] as [$person, $branch]) {

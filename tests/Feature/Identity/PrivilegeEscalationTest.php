@@ -96,7 +96,7 @@ class PrivilegeEscalationTest extends IdentityTestCase
             $this->assertForbidden(fn () => $this->assignments->setOrganizationWideAccess($this->manager, $this->worker, true));
 
             // Adding a permission to a role, even with organization-wide access.
-            User::whereKey($this->manager->id)->update(['organization_wide_access' => true]);
+            $this->prepare(null, fn () => User::whereKey($this->manager->id)->update(['organization_wide_access' => true]));
             $own = $this->createRole('own', ['users.view']);
             $this->assertForbidden(fn () => $this->roles->syncPermissions($this->manager, $own, ['users.view', 'financial_accounts.manage']));
             $this->assertForbidden(fn () => $this->roles->create($this->manager, ['name' => 'X', 'code' => 'x'], ['financial_accounts.manage']));
@@ -131,7 +131,7 @@ class PrivilegeEscalationTest extends IdentityTestCase
 
         $this->asTenant($this->tenantA, function () use ($everyBranch, $noBranch, $finance) {
             // Including permissions that are only dormant, because the role can be reactivated.
-            $finance->roles()->first()->update(['is_active' => false]);
+            $this->prepare(null, fn () => $finance->roles()->update(['is_active' => false]));
 
             foreach ([$this->admin, $everyBranch, $noBranch, $finance] as $target) {
                 $this->assertForbidden(fn () => $this->users->update($this->manager, $target, ['password' => 'taken over password']), $target->email);
@@ -139,7 +139,7 @@ class PrivilegeEscalationTest extends IdentityTestCase
                 $this->assertFalse($this->manager->can('view', $target));
             }
 
-            $this->assertTrue(Hash::check(self::PASSWORD, $this->admin->fresh()->password));
+            $this->assertTrue(Hash::check(self::PASSWORD, $this->passwordOf($this->admin)));
             $this->assertTrue($this->manager->can('view', $this->worker));
         });
     }

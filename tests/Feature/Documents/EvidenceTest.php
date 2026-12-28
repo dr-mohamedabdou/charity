@@ -126,7 +126,7 @@ class EvidenceTest extends FinanceTestCase
 
         // Nor someone who no longer has the account.
         $former = $this->person('former', self::DECIDE);
-        $this->inA(fn () => DB::table('financial_account_assignments')->where('user_id', $former->id)->update(['ended_at' => now(), 'ended_by_user_id' => $this->admin->id]));
+        $this->prepare($this->tenantA, fn () => DB::table('financial_account_assignments')->where('user_id', $former->id)->update(['ended_at' => now(), 'ended_by_user_id' => $this->admin->id]));
         $this->accept($id, $former)->assertForbidden();
         $this->assertSqlState(self::CHECK, fn () => $this->decideDirectly($id, 'accepted', $former));
 

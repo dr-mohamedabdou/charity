@@ -63,14 +63,15 @@ Platform-level billing tables. `plans` contains code, name, limits/features JSON
 ## 4. Identity and access management
 
 Tables:
-- `users`: tenant-scoped login identity; name, email (unique per tenant, stored in lowercase), password hash, optional home branch, active status, `organization_wide_access` flag, last login.
+- `users`: tenant-scoped login identity; name, email (unique per tenant, stored in lowercase), optional home branch, active status, `organization_wide_access` flag, last login.
 - `roles`: tenant-defined roles; code unique per tenant. System roles are protected by PostgreSQL policies.
 - `permissions`: platform-defined permission catalogue.
 - `role_permissions`: role-to-permission mapping.
 - `user_roles`: user-to-role mapping.
 - `user_branch_access`: branch grants. No grants means no branch access; reaching every branch needs the explicit `organization_wide_access` flag.
-- `user_passwords`: the password hash of each user, one row each, kept by a trigger. The application role has no access.
+- `user_passwords`: the password hash of each user, one row each. The application role has no access and sets one only through `set_password()`.
 - `user_sign_ins`: person, SHA-256 of a random secret (unique), start, end after 12 hours at most, and when it was ended. The application role has no access; `current_actor()` tells who is signed in.
+- `access_changes`: append-only record of changes of access, with the person who was signed in and the role of the database. The application role has no access.
 
 Implemented in Milestone 2: see `docs/iam-architecture.md` and `docs/authorization-model.md`.
 

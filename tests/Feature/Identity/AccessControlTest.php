@@ -3,6 +3,7 @@
 namespace Tests\Feature\Identity;
 
 use App\Domain\Identity\Contracts\BranchScoped;
+use App\Domain\Identity\Models\Role;
 use App\Domain\Identity\Models\User;
 use App\Domain\Identity\PermissionCatalogue;
 use App\Domain\Identity\Services\AccessControl;
@@ -26,7 +27,7 @@ class AccessControlTest extends IdentityTestCase
 
             $this->assertSame(['reports.view', 'roles.view', 'users.view'], $this->access()->permissionCodes($user));
 
-            DB::table('user_roles')->where('role_id', $first->id)->delete();
+            $this->prepare(null, fn () => DB::table('user_roles')->where('role_id', $first->id)->delete());
 
             $this->assertSame(['reports.view', 'users.view'], $this->access()->permissionCodes($user));
         });
@@ -39,18 +40,19 @@ class AccessControlTest extends IdentityTestCase
         $this->asTenant($this->tenantA, function () use ($user) {
             $this->assertTrue($user->hasPermission('users.view'));
             $role = $user->roles()->first();
+            $setActive = fn (bool $active) => $this->prepare(null, fn () => Role::whereKey($role->id)->update(['is_active' => $active]));
 
-            $role->update(['is_active' => false]);
+            $setActive(false);
             $this->assertFalse($user->hasPermission('users.view'));
 
-            $role->update(['is_active' => true]);
+            $setActive(true);
             $this->assertTrue($user->hasPermission('users.view'));
 
-            DB::table('role_permissions')->where('role_id', $role->id)->delete();
+            $this->prepare(null, fn () => DB::table('role_permissions')->where('role_id', $role->id)->delete());
             $this->assertFalse($user->hasPermission('users.view'));
 
             $this->assertTrue($user->hasBranchAccess($this->branches['A1']));
-            DB::table('user_branch_access')->where('user_id', $user->id)->delete();
+            $this->prepare(null, fn () => DB::table('user_branch_access')->where('user_id', $user->id)->delete());
             $this->assertFalse($user->hasBranchAccess($this->branches['A1']));
         });
     }
@@ -96,7 +98,7 @@ class AccessControlTest extends IdentityTestCase
             $this->assertFalse(Gate::forUser($user)->allows('branches.view', Branch::first()));
 
             // Read from the database, not from the model in memory.
-            User::whereKey($user->id)->update(['organization_wide_access' => false]);
+            $this->prepare(null, fn () => User::whereKey($user->id)->update(['organization_wide_access' => false]));
             $this->assertTrue($user->organization_wide_access);
             $this->assertFalse($user->hasOrganizationWideAccess());
         });
@@ -107,7 +109,7 @@ class AccessControlTest extends IdentityTestCase
         $user = $this->createUser($this->tenantA, 'user@a.test', ['users.view'], ['A1'], ['organization_wide_access' => true]);
 
         $this->asTenant($this->tenantA, function () use ($user) {
-            User::whereKey($user->id)->update(['is_active' => false]);
+            $this->prepare(null, fn () => User::whereKey($user->id)->update(['is_active' => false]));
 
             $this->assertHoldsNothing($user);
         });
@@ -176,7 +178,7 @@ class AccessControlTest extends IdentityTestCase
             $this->assertSame(['A1'], $codes($user));
             $this->assertSame(['A1', 'A2'], $codes($this->admin));
 
-            User::whereKey($user->id)->update(['is_active' => false]);
+            $this->prepare(null, fn () => User::whereKey($user->id)->update(['is_active' => false]));
             $this->assertSame([], $codes($user));
         });
     }

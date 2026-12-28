@@ -54,7 +54,7 @@ class IdentityIsolationTest extends IdentityTestCase
         $this->assertSame(0, User::count());
 
         $this->expectException(TenantContextViolation::class);
-        (new User(['name' => 'X', 'email' => 'x@a.test']))->forceFill(['password' => 'x'])->save();
+        (new User(['name' => 'X', 'email' => 'x@a.test']))->save();
     }
 
     public function test_rows_cannot_be_written_for_another_tenant(): void
@@ -93,7 +93,7 @@ class IdentityIsolationTest extends IdentityTestCase
         ));
     }
 
-    /** The tenant_id is allowed here, so only the composite foreign keys can refuse. */
+    /** The tenant_id is allowed here, so for the owner only the composite foreign keys can refuse. */
     #[DataProvider('crossTenantReferences')]
     public function test_references_to_another_tenants_records_are_rejected(string $table, array $references): void
     {
@@ -108,9 +108,9 @@ class IdentityIsolationTest extends IdentityTestCase
             $row = [...$this->userRow($this->tenantA->id), ...$row];
         }
 
-        $this->assertSqlState(self::FOREIGN_KEY_VIOLATION, fn () => $this->withDatabaseTenant(
-            $this->tenantA, fn () => DB::table($table)->insert($row),
-        ));
+        // As the owner, whom the rules for access do not bind, to reach the foreign key.
+        $this->assertSqlState(self::FOREIGN_KEY_VIOLATION, fn () => $this->prepare($this->tenantA, fn () => DB::table($table)->insert($row)));
+        $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->withDatabaseTenant($this->tenantA, fn () => DB::table($table)->insert($row)));
     }
 
     public static function crossTenantReferences(): array
@@ -141,7 +141,7 @@ class IdentityIsolationTest extends IdentityTestCase
 
     public function test_duplicate_assignments_are_rejected(): void
     {
-        $this->withDatabaseTenant($this->tenantA, function () {
+        $this->prepare($this->tenantA, function () {
             foreach (['role_permissions' => 'role_id', 'user_roles' => 'user_id', 'user_branch_access' => 'user_id'] as $table => $column) {
                 $id = $column === 'role_id' ? $this->roleA : $this->userA->id;
                 $row = (array) DB::table($table)->where($column, $id)->first();
@@ -159,7 +159,7 @@ class IdentityIsolationTest extends IdentityTestCase
         $this->assertSqlState(self::UNIQUE_VIOLATION, fn () => $this->createUser($this->tenantA, ' USER@A.test'));
 
         // Without the model, uppercase is refused rather than stored as a second identity.
-        $this->assertSqlState('23514', fn () => $this->withDatabaseTenant($this->tenantA, fn () => DB::table('users')
+        $this->assertSqlState('23514', fn () => $this->prepare($this->tenantA, fn () => DB::table('users')
             ->insert([...$this->userRow($this->tenantA->id), 'email' => 'USER@a.test'])));
     }
 
@@ -173,9 +173,9 @@ class IdentityIsolationTest extends IdentityTestCase
 
     public function test_passwords_are_hashed_and_never_serialized(): void
     {
-        $this->assertNotSame(self::PASSWORD, $this->userA->password);
-        $this->assertTrue(Hash::check(self::PASSWORD, $this->userA->password));
-        $this->assertArrayNotHasKey('password', $this->userA->toArray());
+        $this->assertNotSame(self::PASSWORD, $this->passwordOf($this->userA));
+        $this->assertTrue(Hash::check(self::PASSWORD, $this->passwordOf($this->userA)));
+        $this->assertArrayNotHasKey('password', (clone $this->userA)->setRawAttributes(['password' => 'x'])->toArray());
     }
 
     public function test_privileged_fields_cannot_be_mass_assigned(): void
@@ -220,7 +220,6 @@ class IdentityIsolationTest extends IdentityTestCase
             $this->assertNotNull($system);
 
             $this->assertSame(0, DB::table('roles')->where('id', $system)->update(['name' => 'Changed']));
-            $this->assertSame(0, DB::table('roles')->where('id', $system)->update(['is_system' => false]));
             $this->assertSame(0, DB::table('roles')->where('id', $system)->delete());
             $this->assertSame(0, DB::table('role_permissions')->where('role_id', $system)->delete());
         });
@@ -229,6 +228,8 @@ class IdentityIsolationTest extends IdentityTestCase
             ->insert(['tenant_id' => $this->tenantA->id, 'name' => 'X', 'code' => 'x', 'is_system' => true])));
         $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->withDatabaseTenant($this->tenantA, fn () => DB::table('roles')
             ->where('id', $this->roleA)->update(['is_system' => true])));
+        $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->withDatabaseTenant($this->tenantA, fn () => DB::table('roles')
+            ->where('is_system', true)->update(['is_system' => false])));
 
         // An extra permission on a system role, using one that it does not have yet.
         $extra = $this->owner()->table('permissions')->insertGetId(['code' => 'test.extra', 'name' => 'X', 'module' => 'test']);
@@ -246,6 +247,6 @@ class IdentityIsolationTest extends IdentityTestCase
 
     private function userRow(string $tenantId): array
     {
-        return ['tenant_id' => $tenantId, 'name' => 'X', 'email' => 'x@example.test', 'password' => 'x'];
+        return ['tenant_id' => $tenantId, 'name' => 'X', 'email' => 'x@example.test'];
     }
 }

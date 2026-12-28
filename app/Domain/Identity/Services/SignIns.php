@@ -6,6 +6,7 @@ use App\Domain\Identity\Models\User;
 use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 
 /**
  * Proves to PostgreSQL who is signed in. Each sign-in has a random secret, which only the server-side session keeps;
@@ -50,6 +51,15 @@ class SignIns
     {
         $this->present($secret);
         DB::select('select end_sign_in()');
+    }
+
+    /**
+     * Of a new user, or another one for a user who has one, which ends their other sign-ins. PostgreSQL checks whether
+     * the person who is signed in may do this. A new user needs their branches first.
+     */
+    public function setPassword(User $user, #[\SensitiveParameter] string $password): void
+    {
+        DB::select('select set_password(?, ?)', [$user->id, Hash::make($password)]);
     }
 
     private function asAuth(string $tenantId, Closure $callback): mixed

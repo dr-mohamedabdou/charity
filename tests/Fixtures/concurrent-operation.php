@@ -28,6 +28,7 @@ use App\Domain\Finance\Services\ReversalService;
 use App\Domain\Finance\Services\SetupService;
 use App\Domain\Finance\Services\TransactionService;
 use App\Domain\Identity\Models\User;
+use App\Domain\Identity\Services\SignIns;
 use App\Domain\SocialAssessment\Models\SocialAssessment;
 use App\Domain\SocialAssessment\Services\ClassificationAssignmentService;
 use App\Domain\SocialAssessment\Services\EligibilityService;
@@ -51,6 +52,9 @@ if (! str_ends_with((string) config('database.connections.pgsql.database'), '_te
 try {
     $app->make(TenantDatabaseContext::class)->run($tenantId, function () use ($app, $operation, $actorId, $firstId, $secondId) {
         $actor = User::findOrFail($actorId);
+        // As in a request, PostgreSQL knows who is signed in.
+        $signIns = $app->make(SignIns::class);
+        $signIns->present($signIns->open($actor->setRawAttributes([...$actor->getAttributes(), 'password' => $signIns->findPassword($actor->tenant_id, $actor->email)->password_hash], true)));
         $family = fn () => Family::findOrFail($firstId);
         $beneficiary = fn () => Beneficiary::findOrFail($secondId);
         $request = fn () => AssistanceRequest::findOrFail($firstId);

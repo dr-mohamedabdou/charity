@@ -3,6 +3,7 @@
 namespace Tests\Feature\Identity;
 
 use App\Domain\Identity\Models\User;
+use App\Domain\Identity\Services\SignIns;
 use App\Domain\Tenancy\Models\Branch;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
@@ -103,7 +104,7 @@ class AuthenticationTest extends IdentityTestCase
         $this->login(self::A)->assertNoContent();
         $this->request(self::A.'/me')->assertOk();
 
-        $this->asTenant($this->tenantA, fn () => User::whereKey($this->user->id)->update(['is_active' => false]));
+        $this->prepare($this->tenantA, fn () => User::whereKey($this->user->id)->update(['is_active' => false]));
 
         $this->request(self::A.'/me')->assertUnauthorized();
     }
@@ -113,7 +114,7 @@ class AuthenticationTest extends IdentityTestCase
         $this->login(self::A)->assertNoContent();
         $this->request(self::A.'/me')->assertOk();
 
-        $this->asTenant($this->tenantA, fn () => $this->user->fresh()->forceFill(['password' => 'a brand new password'])->save());
+        $this->prepare($this->tenantA, fn () => $this->app->make(SignIns::class)->setPassword($this->user, 'a brand new password'));
 
         $this->request(self::A.'/me')->assertUnauthorized();
     }
@@ -149,7 +150,7 @@ class AuthenticationTest extends IdentityTestCase
         $this->login(self::A)->assertNoContent();
         $this->request($url)->assertOk();
 
-        $this->asTenant($this->tenantA, fn () => DB::table('user_roles')->where('user_id', $this->user->id)->delete());
+        $this->prepare($this->tenantA, fn () => DB::table('user_roles')->where('user_id', $this->user->id)->delete());
 
         $this->request($url)->assertForbidden();
     }

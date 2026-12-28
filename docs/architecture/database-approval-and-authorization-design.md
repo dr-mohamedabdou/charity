@@ -1,7 +1,7 @@
 # Design: approvals and rights enforced by PostgreSQL (P1 and P2)
 
-**Status: design approved by the owner on 2026-12-28, with all recommendations of [section 14](#14-decisions).** Only phase 1 is built, and it does not refuse anything yet:
-see [how PostgreSQL knows who is signed in](../iam-architecture.md#how-postgresql-knows-who-is-signed-in). Each later phase needs the owner's go-ahead.
+**Status: design approved by the owner on 2026-12-28, with all recommendations of [section 14](#14-decisions).** Phases 1 and 2 are built:
+see [how PostgreSQL knows who is signed in](../iam-architecture.md#how-postgresql-knows-who-is-signed-in) and [who may change access](../iam-architecture.md#who-may-change-access-checked-by-postgresql). Phase 2 is not yet reviewed independently. Each later phase needs the owner's go-ahead.
 "Now" means `main` at `1ff5e0d9bab07f76d9ccf6e5d4c310763d99a3e4`.
 Production, real money and relying on scans instead of paper originals stay prohibited.
 
@@ -320,10 +320,12 @@ Phases 3 and 4 do not depend on each other, except that a payment then also chec
 | Deadlocks | One fixed order, and tests with two at once |
 | False sense of security | Section 9 stays in the requirements |
 
-### What phase 1 leaves for later
+### What phases 1 and 2 leave for later
 
-- `users.password` stays, and `charity_app` can still read and write it. A trigger copies it to `user_passwords`, from which people are signed in. In phase 2, passwords are set through a function that checks who is acting. The
-  column is removed after that.
+- Phase 2 removes the old password column (step 5 of section 10) together with the rules, not later: with the column, direct SQL could still set a password. Going back copies the passwords back first.
+- Types of support are protected as a whole, not only whether they need eligibility, because the application has one permission for them.
+- Who belongs to a family, and for whom a request is made, decide about approvals as well. They follow in phase 3. Financial accounts follow in phase 4.
+- The owner's role is bound by neither the rules nor the record of changes. Until there are screens for users and roles, they are managed with it.
 - A password is no longer stored again with a higher `BCRYPT_ROUNDS` when someone signs in, because that would end the sign-ins of that person.
 
 ## 14. Decisions

@@ -8,7 +8,8 @@ Not for real organizations until these are done. Each needs its own change and r
 - [P4](#p4-reading-only-for-people-who-are-signed-in): reading only for people who are signed in. **Open**, needs a design
 
 P1 and P2 follow the [design approved on 2026-12-28](../architecture/database-approval-and-authorization-design.md). Its phase 1, which lets PostgreSQL know
-[who is signed in](../iam-architecture.md#how-postgresql-knows-who-is-signed-in), closes neither: nothing is refused because of it yet.
+[who is signed in](../iam-architecture.md#how-postgresql-knows-who-is-signed-in), closes neither. Phase 2 lets PostgreSQL check [who changes access](../iam-architecture.md#who-may-change-access-checked-by-postgresql): users, passwords, roles, branch access, workflows, types of
+assistance and assignments to accounts. It closes neither as well: approvals and transactions are not compared with the sign-in yet. It still needs an independent review.
 
 These are not all. The [decision record for pull request 6](pr-6-merge-decision-record.md#what-still-prohibits-production-use) lists the other conditions.
 
@@ -108,7 +109,7 @@ Added with the approved design:
 
 - Everyone named in such a change is the person who is signed in, as `current_actor()` gives it. That also holds for allocating, releasing, delivering, closing and reversing, with their permissions.
 - Whatever relies on `current_actor()` for a change requires `READ COMMITTED`. Otherwise someone who signed out could go on in a transaction that is still open.
-- Users, roles, branch access and workflows change only for a signed-in person who may do it in the application.
+- Users, roles, branch access and workflows change only for a signed-in person who may do it in the application. **Built in phase 2**, not yet reviewed independently.
 - Eligibility is checked when a request is submitted, finally approved, allocated and delivered, by the application's present rules.
 - **A new rule:** nothing more is allocated or delivered on a request that contradicts the conditions above. It can be reversed and closed.
 
@@ -135,10 +136,10 @@ edits. Whoever can run SQL as the runtime role could still decide in the names o
 step.
 
 The runtime role also has to write what the conditions rely on, because administrators manage workflows and roles in the
-application. With direct SQL it can publish a shorter workflow for the request's **own** type, which was shown as well, and give
+application. Before phase 2, direct SQL could publish a shorter workflow for the request's **own** type, which was shown as well, and give
 someone a role. The conditions above would accept both.
 
-The owner decided on 2026-12-28 to prevent this, by comparing the name with the sign-in and by protecting workflows and roles. **Neither exists yet.** The owner accepted that whoever controls a whole web server can still act for anyone,
+The owner decided on 2026-12-28 to prevent this, by comparing the name with the sign-in and by protecting workflows and roles. **Only the second exists**, since phase 2. The owner accepted that whoever controls a whole web server can still act for anyone,
 and that one administrator can still create a second user and act as both.
 
 ## P2. Rights for ordinary transactions, also in PostgreSQL
@@ -153,7 +154,7 @@ assistance and for steps on documents, it checks the rights of the named person 
 
 ### Required before financial operations in production
 
-**None of this exists yet.** It needs a design, an approval and a change of its own.
+**Except for assignments to accounts, which phase 2 protects, none of this exists yet.**
 
 - PostgreSQL accepts recording and posting such a transaction only in the name of an active user who could do it in the application at that moment: with the permission for it, access to the branch, and access to **every** account that the transaction
   uses. For a transfer, that is both.

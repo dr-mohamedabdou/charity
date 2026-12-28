@@ -6,10 +6,12 @@ use App\Domain\Identity\Models\Permission;
 use App\Domain\Identity\Models\Role;
 use App\Domain\Identity\Models\User;
 use App\Domain\Identity\Services\IdentityProvisioner;
+use App\Domain\Identity\Services\SignIns;
 use App\Domain\Tenancy\Models\Branch;
 use App\Domain\Tenancy\Models\Tenant;
 use App\Domain\Tenancy\TenantDatabaseContext;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\DB;
 
 /** Suggested roles and fictional users for one sample tenant. Called by DatabaseSeeder only. */
 class DevelopmentIdentitySeeder extends Seeder
@@ -53,7 +55,8 @@ class DevelopmentIdentitySeeder extends Seeder
     {
         $password = (string) config('identity.development_password');
 
-        $hasAdministrator = $database->run($tenant->id, function () use ($password) {
+        // As the owner's role, because nobody is signed in who could give access.
+        $hasAdministrator = DB::usingConnection('pgsql_owner', fn () => $database->run($tenant->id, function () use ($password) {
             foreach (self::ROLES as $code => [$name, $permissions]) {
                 $role = Role::firstOrCreate(['code' => $code], ['name' => $name]);
 
@@ -71,7 +74,7 @@ class DevelopmentIdentitySeeder extends Seeder
             }
 
             return User::where('email', 'administrator@example.test')->exists();
-        });
+        }));
 
         if ($password !== '' && ! $hasAdministrator) {
             $provisioner->createAdministrator($tenant, 'Sample Administrator', 'administrator@example.test', $password);
@@ -87,8 +90,9 @@ class DevelopmentIdentitySeeder extends Seeder
         $branch = Branch::firstWhere('code', 'MAIN');
 
         $user = new User(['name' => "Sample {$name}", 'email' => $email]);
-        $user->forceFill(['password' => $password, 'branch_id' => $branch->id])->save();
+        $user->forceFill(['branch_id' => $branch->id])->save();
         $user->roles()->attach($role, ['tenant_id' => $user->tenant_id]);
         $user->branches()->attach($branch, ['tenant_id' => $user->tenant_id]);
+        app(SignIns::class)->setPassword($user, $password);
     }
 }

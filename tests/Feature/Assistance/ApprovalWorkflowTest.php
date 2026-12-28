@@ -90,7 +90,7 @@ class ApprovalWorkflowTest extends AssistanceTestCase
 
         $this->inA(ApprovalWorkflowService::class, 'saveDraft', ['steps' => $this->steps(['Director' => $this->director, 'Again' => $this->director])], $workflow);
         $role = $this->roleOf($this->director);
-        $setActive = fn (bool $active) => $this->withDatabaseTenant($this->tenantA, fn () => DB::table('roles')->where('id', $role)->update(['is_active' => $active]));
+        $setActive = fn (bool $active) => $this->prepare($this->tenantA, fn () => DB::table('roles')->where('id', $role)->update(['is_active' => $active]));
         $setActive(false);
         $this->assertInvalid('steps', $publish);
         $setActive(true);
@@ -104,7 +104,7 @@ class ApprovalWorkflowTest extends AssistanceTestCase
     public function test_a_role_in_a_workflow_cannot_be_deleted(): void
     {
         $role = $this->asTenant($this->tenantA, fn () => Role::findOrFail($this->roleOf($this->checker)));
-        $this->withDatabaseTenant($this->tenantA, fn () => DB::table('user_roles')->where('role_id', $role->id)->delete());
+        $this->prepare($this->tenantA, fn () => DB::table('user_roles')->where('role_id', $role->id)->delete());
 
         $this->assertInvalid('role', fn () => $this->act(RoleService::class, 'delete', $this->admin, $role));
         $this->assertNotNull($this->fresh($role));

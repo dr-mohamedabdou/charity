@@ -27,7 +27,7 @@ class ProvisioningTest extends IdentityTestCase
 
         $this->asTenant($this->tenantB, function () {
             $user = User::firstWhere('email', 'first@b.test');
-            $this->assertTrue(Hash::check(self::PASSWORD, $user->password));
+            $this->assertTrue(Hash::check(self::PASSWORD, $this->passwordOf($user)));
             $this->assertTrue($user->hasOrganizationWideAccess());
             $this->assertTrue($user->hasPermission('roles.manage'));
             $this->assertTrue($user->roles()->first()->is_system);

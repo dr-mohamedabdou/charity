@@ -21,6 +21,7 @@ class User extends Authenticatable
 
     protected $fillable = ['name', 'email'];
 
+    /** There is no such column. It is set only while someone signs in, see ActiveUserProvider. */
     protected $hidden = ['password'];
 
     protected $attributes = ['is_active' => true, 'organization_wide_access' => false];
@@ -31,7 +32,6 @@ class User extends Authenticatable
     protected function casts(): array
     {
         return [
-            'password' => 'hashed',
             'is_active' => 'boolean',
             'organization_wide_access' => 'boolean',
             'last_login_at' => 'datetime',

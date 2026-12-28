@@ -44,7 +44,7 @@ class SocialAssessmentIsolationTest extends SocialAssessmentTestCase
                 'eligibility_history' => [...$about, 'assistance_type_id' => $id['assistance_types'], 'assistance_type_name' => 'n', 'decision_number' => 1, 'status' => 'eligible', 'effective_from' => '2026-01-01', 'decided_on' => '2026-01-01', 'rationale' => 'r', 'decided_by_user_id' => $userId, 'created_at' => now()],
             ];
 
-            $this->withDatabaseTenant($tenant, function () use ($key, $id) {
+            $this->prepare($tenant, function () use ($key, $id) {
                 foreach (self::TABLES as $table) {
                     $this->rows[$key][$table]['id'] = $id[$table];
                     DB::table($table)->insert($this->rows[$key][$table]);
@@ -315,7 +315,11 @@ class SocialAssessmentIsolationTest extends SocialAssessmentTestCase
 
     private function inTenantA(callable $callback): \Closure
     {
-        return fn () => $this->withDatabaseTenant($this->tenantA, $callback);
+        return fn () => $this->withDatabaseTenant($this->tenantA, function () use ($callback) {
+            $this->presentSignIn($this->admin);
+
+            return $callback();
+        });
     }
 
     /** With a new ID, unless the row says otherwise. */

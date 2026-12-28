@@ -181,7 +181,7 @@ Check that every web server answers 503. Wait until running requests have ended,
    php artisan migrate --database=pgsql_owner --force
    ```
 
-   Later migrations need the roles `charity_scanner` and `charity_auth`; create [the first](documents.md#installing-this-version) and [the second](iam-architecture.md#installing-this-version) before. If this fails, leave the application closed. Correct the cause and run it again.
+   Later migrations need the roles `charity_scanner` and `charity_auth`; create [the first](documents.md#installing-this-version) and [the second](iam-architecture.md#installing-the-sign-ins) before. If this fails, leave the application closed. Correct the cause and run it again.
 
 This runs those of the six migrations `2026_12_26_000001` to `2026_12_26_000006` that have not run yet, and any later ones. Existing types
 of support start with `requires_eligibility` on. The fifth refuses to run if there are already assistance requests, so
@@ -617,30 +617,33 @@ since the backup (`user.created`, `user.administrator_provisioned`, `role.create
 Give a new role the same code as before; a changed workflow may need it. A person who is added again gets a new ID, so note
 which one belongs to the old ID.
 
-There is no screen for this. Someone who can run code on a server with the installed application does it in the name of an
+There is no screen for this. Someone who may use the owner's role does it where migrations are run, in the name of an
 administrator of that organization, with the services in
 [Managing users and roles](authorization-model.md#managing-users-and-roles). For example, in `php artisan tinker`:
 
 ```php
-app(\App\Domain\Tenancy\TenantDatabaseContext::class)->run('<organization ID>', function () {
+DB::usingConnection('pgsql_owner', fn () => app(\App\Domain\Tenancy\TenantDatabaseContext::class)->run('<organization ID>', function () {
     $administrator = \App\Domain\Identity\Models\User::findOrFail('<administrator ID>');
     $user = \App\Domain\Identity\Models\User::findOrFail('<user ID>');
     app(\App\Domain\Identity\Services\UserService::class)->deactivate($administrator, $user);
-});
+}));
 ```
+
+PostgreSQL [records](iam-architecture.md#the-record-of-changes) this with the owner's role, without a person. What was changed since the backup is in `access_changes` of the old
+database too, also if a line of the log is missing.
 
 Whose password was changed gets a new one, not the old one. **Never type a password into `tinker`**: it keeps every line in a
 history file, in clear text. Let it make one up, which is then shown once and not kept there:
 
 ```php
-app(\App\Domain\Tenancy\TenantDatabaseContext::class)->run('<organization ID>', function () {
+DB::usingConnection('pgsql_owner', fn () => app(\App\Domain\Tenancy\TenantDatabaseContext::class)->run('<organization ID>', function () {
     $administrator = \App\Domain\Identity\Models\User::findOrFail('<administrator ID>');
     $user = \App\Domain\Identity\Models\User::findOrFail('<user ID>');
     $password = \Illuminate\Support\Str::password(24, symbols: false);
     app(\App\Domain\Identity\Services\UserService::class)->update($administrator, $user, ['password' => $password]);
 
     return $password;
-});
+}));
 ```
 
 Clear the screen afterwards, and give the password to that person only. Organizations that were made inactive since are not in

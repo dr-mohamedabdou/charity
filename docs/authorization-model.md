@@ -68,7 +68,7 @@ and cleared by the services below.
 
 `UserService`, `UserAccessService` and `RoleService` take the acting user as their first argument and check
 their authority. Later milestones should call these, not write to the tables. There are no HTTP routes for
-them yet.
+them yet. PostgreSQL [checks the same rules](iam-architecture.md#who-may-change-access-checked-by-postgresql) for the person who is signed in.
 
 - **Nobody can give more than they have.** A role can be assigned, and a permission added to a role, only
   by someone who holds all the permissions involved. Branches work the same way.
@@ -82,10 +82,27 @@ them yet.
   well as the permission; see [assistance.md](assistance.md#approval-workflows).
 - A user without any branch can be managed only by someone with organization-wide access.
 
+### Changing access without a screen
+
+Until there are screens, someone who may use the owner's role does it on the computer where migrations are run, never on a web server.
+Nobody is signed in there, so with the application's role PostgreSQL refuses it. In `php artisan tinker`:
+
+```php
+DB::usingConnection('pgsql_owner', fn () => app(\App\Domain\Tenancy\TenantDatabaseContext::class)->run('<organization ID>', function () {
+    $administrator = \App\Domain\Identity\Models\User::findOrFail('<administrator ID>');
+    $user = \App\Domain\Identity\Models\User::findOrFail('<user ID>');
+    app(\App\Domain\Identity\Services\UserService::class)->deactivate($administrator, $user);
+}));
+```
+
+The application still checks the rights of the administrator it names, but **PostgreSQL does not check that they agreed**: it records the
+change with the owner's role and without a person. So write down who asked for it.
+
 ## Known limits
 
 - Two administrators who deactivate each other at the same moment could leave a tenant without one. An
   operator can create another.
 - An inactive branch stays reachable for users who have access to it, so that its history can be read.
-- The database knows [which user is signed in](iam-architecture.md#how-postgresql-knows-who-is-signed-in), but does not use it yet. It
-  enforces tenants and system roles; permissions and branches are enforced by the application.
+- The database knows [which user is signed in](iam-architecture.md#how-postgresql-knows-who-is-signed-in), but uses it only for
+  [changes of access](iam-architecture.md#who-may-change-access-checked-by-postgresql). For everything else it enforces tenants and system roles, and for some payments and documents the
+  rights of the person who is named; the rest is enforced by the application.

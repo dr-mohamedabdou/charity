@@ -214,7 +214,7 @@ class DocumentKeepingTest extends FinanceTestCase
         }
         // Nor someone who no longer has the account.
         $former = $this->person('former', self::DELETE);
-        $this->inA(fn () => DB::table('financial_account_assignments')->where('user_id', $former->id)->update(['ended_at' => now(), 'ended_by_user_id' => $this->admin->id]));
+        $this->prepare($this->tenantA, fn () => DB::table('financial_account_assignments')->where('user_id', $former->id)->update(['ended_at' => now(), 'ended_by_user_id' => $this->admin->id]));
         $this->request($id, [], $former)->assertForbidden();
         $this->assertSqlState(self::CHECK, fn () => $this->stepDirectly($id, 'deletion_requested', $former, $values));
         $this->request($id)->assertOk();
@@ -235,7 +235,7 @@ class DocumentKeepingTest extends FinanceTestCase
 
         // Removing needs the permission to upload.
         $own = $this->clean($this->expense());
-        $this->inA(fn () => DB::table('user_roles')->where('user_id', $this->cashier->id)->delete());
+        $this->prepare($this->tenantA, fn () => DB::table('user_roles')->where('user_id', $this->cashier->id)->delete());
         $this->asTenant($this->tenantA, fn () => $this->attachRole($this->cashier, $this->createRole('less', self::VIEW)));
         $this->remove($own)->assertForbidden();
         $this->assertSqlState(self::CHECK, fn () => $this->stepDirectly($own, 'removed', $this->cashier));
@@ -519,7 +519,7 @@ class DocumentKeepingTest extends FinanceTestCase
             $mark = fn (bool $isSensitive) => $this->send($this->first, 'POST', "/financial-documents/{$id}/sensitivity", ['is_sensitive' => $isSensitive])->assertOk();
             $change === null && $mark(false);
             $this->request($id, [], $user)->assertOk();
-            $change === null ? $mark(true) : $this->inA(fn () => $change($user));
+            $change === null ? $mark(true) : $this->prepare($this->tenantA, fn () => $change($user));
             $this->confirm($id)->assertJsonValidationErrors('request_id');
             $this->assertSqlState(self::CHECK, fn () => $this->stepDirectly($id, 'deletion_confirmed', $this->second, ['request_id' => $this->openRequest($id)]));
             // Two others can still do it.

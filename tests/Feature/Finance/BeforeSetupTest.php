@@ -154,12 +154,12 @@ class BeforeSetupTest extends PaymentTestCase
         $complete = $state();
         $rollBack = fn (int $steps) => Artisan::call('migrate:rollback', ['--database' => 'pgsql_owner', '--force' => true, '--step' => $steps]);
 
-        // Proving who is signed in does not depend on finance, so it can be undone by itself.
-        $rollBack(3);
+        // Proving who is signed in, and what they may change, does not depend on finance, so it can be undone by itself.
+        $rollBack(5);
 
         try {
             $before = $state();
-            $this->assertCount(count($complete[0]) - 3, $before[0]);
+            $this->assertCount(count($complete[0]) - 5, $before[0]);
             $this->assertSqlState('23514', fn () => $rollBack(12));
             $this->assertEquals($before, $state());
         } finally {
@@ -219,7 +219,7 @@ class BeforeSetupTest extends PaymentTestCase
             $before = $read();
             $this->assertCount(4, $before[1]);
             $migrations = array_map(fn ($path) => require $path, [...glob(database_path('migrations/2026_12_31_*.php')), ...glob(database_path('migrations/2027_*.php'))]);
-            $this->assertCount(19, $migrations);
+            $this->assertCount(21, $migrations);
             array_map(fn ($migration) => $migration->down(), array_reverse($migrations));
             $this->assertEquals($before, $read());
             array_map(fn ($migration) => $migration->up(), $migrations);

@@ -158,9 +158,10 @@ class SignInTest extends IdentityTestCase
     {
         $functions = $this->owner()->select("select proname, prosecdef, array_to_string(proconfig, ',') as settings, exists (
                 select 1 from aclexplode(coalesce(proacl, acldefault('f', proowner))) a where a.grantee = 0) as is_public
-            from pg_proc where proname in ('presented_sign_in', 'current_actor', 'end_sign_in', 'find_password', 'open_sign_in', 'keep_password_and_sign_ins') order by proname");
+            from pg_proc where proname in ('presented_sign_in', 'current_actor', 'end_sign_in', 'find_password', 'open_sign_in', 'set_password', 'has_password',
+                'end_sign_ins_of_inactive', 'record_access_change') order by proname");
 
-        $this->assertCount(6, $functions);
+        $this->assertCount(9, $functions);
         foreach ($functions as $function) {
             $this->assertSame([$function->proname !== 'presented_sign_in', 'search_path=public, pg_temp', false], [$function->prosecdef, $function->settings, $function->is_public], $function->proname);
         }
@@ -175,6 +176,7 @@ class SignInTest extends IdentityTestCase
         $this->asTenant($this->tenantA, fn () => $users->deactivate($this->admin, $this->user));
         $this->assertNull($this->actor($secrets[0]));
         $this->assertNull($this->openSignIn($this->user));
+        $this->assertSame(0, $this->asOwner(fn (Connection $owner) => $owner->table('user_sign_ins')->where('user_id', $this->user->id)->whereNull('ended_at')->count()));
         // Also without the other safeguards: no password to check, and nobody even if a sign-in had stayed open.
         $this->assertNull($this->app->make(SignIns::class)->findPassword($this->tenantA->id, $this->user->email));
         $this->asOwner(fn (Connection $owner) => $owner->update('update user_sign_ins set ended_at = null where user_id = ?', [$this->user->id]));
@@ -193,9 +195,10 @@ class SignInTest extends IdentityTestCase
         [$here, $elsewhere, $others] = [$this->openSignIn($this->user), $this->openSignIn($this->user), $this->openSignIn($this->admin)];
         $change = fn (?string $secret, string $password) => $this->withDatabaseTenant($this->tenantA, function () use ($secret, $password) {
             $this->currentActor($secret);
-            DB::table('users')->where('id', $this->user->id)->update(['password' => Hash::make($password)]);
+            $this->app->make(SignIns::class)->setPassword($this->user, $password);
         });
 
+        $this->prepare($this->tenantA, fn () => $this->attachRole($this->user, $this->createRole('changes', ['users.update'])));
         $change($here, 'a brand new password');
         $this->assertSame([$this->user->id, null, $this->admin->id], [$this->actor($here), $this->actor($elsewhere), $this->actor($others)]);
 
@@ -213,20 +216,16 @@ class SignInTest extends IdentityTestCase
         $this->assertSame($this->user->id, $this->actor($secret));
     }
 
-    public function test_the_kept_password_follows_the_user(): void
+    public function test_deactivating_with_another_organization_set_is_refused(): void
     {
-        $kept = fn () => $this->asOwner(fn (Connection $owner) => $owner->scalar('select password_hash from user_passwords where user_id = ?', [$this->user->id]));
-        $this->assertSame($this->user->password, $kept());
+        $secret = $this->openSignIn($this->user);
 
-        $this->asTenant($this->tenantA, fn () => $this->user->fresh()->forceFill(['password' => 'a brand new password'])->save());
-        $this->assertTrue(Hash::check('a brand new password', $kept()));
-
-        // Another organization, set by the same statement that changes the password: nothing would be found to end.
-        $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->withDatabaseTenant($this->tenantA, fn () => DB::update(
-            "with changed as (update users set password = 'x' where id = ? returning id)
+        // Nothing would be found to end, if the same statement could set another one.
+        $this->assertSqlState(self::INSUFFICIENT_PRIVILEGE, fn () => $this->prepare($this->tenantA, fn () => DB::update(
+            "with changed as (update users set is_active = false where id = ? returning id)
              select set_config('app.current_tenant_id', ?, true) from changed", [$this->user->id, $this->tenantB->id],
         )));
-        $this->assertTrue(Hash::check('a brand new password', $kept()));
+        $this->assertSame($this->user->id, $this->actor($secret));
     }
 
     public function test_signing_in_opens_exactly_one_and_signing_out_ends_it(): void
@@ -249,7 +248,7 @@ class SignInTest extends IdentityTestCase
     {
         $hash = password_hash(self::PASSWORD, PASSWORD_BCRYPT, ['cost' => 5]);
         $this->assertTrue(Hash::needsRehash($hash));
-        $this->withDatabaseTenant($this->tenantA, fn () => DB::table('users')->where('id', $this->user->id)->update(['password' => $hash]));
+        $this->asOwner(fn (Connection $owner) => $owner->select('select set_password(?, ?)', [$this->user->id, $hash]));
 
         $this->login()->assertNoContent();
         $this->app['auth']->forgetGuards();
@@ -264,12 +263,14 @@ class SignInTest extends IdentityTestCase
         $this->assertStringContainsString("env('SESSION_DRIVER', 'file')", file_get_contents(config_path('session.php')));
 
         // The driver, and the store of the cache that those of the cache use.
-        foreach ([['file', null], ['redis', null], ['memcached', null], ['redis', 'memcached'], ['file', 'database']] as [$driver, $store]) {
+        config(['cache.stores.second' => ['driver' => 'redis']]);
+        foreach ([['file', null], ['redis', null], ['memcached', null], ['redis', 'second'], ['file', 'database']] as [$driver, $store]) {
             config(['session.driver' => $driver, 'session.store' => $store]);
             SessionStorage::ensurePrivate();
         }
 
-        foreach ([['database', null], ['cookie', null], ['dynamodb', null], [null, null], ['redis', 'database'], ['memcached', 'database'], ['redis', 'unknown']] as [$driver, $store]) {
+        foreach ([['database', null], ['cookie', null], ['dynamodb', null], [null, null], ['redis', 'database'], ['memcached', 'database'], ['redis', 'unknown'],
+            ['redis', 'memcached'], ['memcached', 'redis']] as [$driver, $store]) {
             config(['session.driver' => $driver, 'session.store' => $store]);
             // Artisan must work, to be able to clear a stored configuration.
             $console->setValue($this->app, true);
@@ -349,9 +350,8 @@ class SignInTest extends IdentityTestCase
     /** The password was right, but it is no longer the user's when the sign-in is opened. */
     public function test_a_password_that_changes_while_signing_in_opens_nothing(): void
     {
-        $checked = $this->user->fresh(...);
-        $user = $this->asTenant($this->tenantA, fn () => $checked());
-        $this->asTenant($this->tenantA, fn () => $checked()->forceFill(['password' => 'a brand new password'])->save());
+        $user = (clone $this->user)->setRawAttributes([...$this->user->getAttributes(), 'password' => $this->passwordOf($this->user)]);
+        $this->prepare($this->tenantA, fn () => $this->app->make(SignIns::class)->setPassword($this->user, 'a brand new password'));
 
         $this->assertNull($this->app->make(SignIns::class)->open($user));
         $this->assertSame([], $this->signIns());
@@ -359,17 +359,18 @@ class SignInTest extends IdentityTestCase
 
     public function test_signing_in_waits_for_a_change_of_the_same_user(): void
     {
-        foreach (["password = 'x'" => 'password', 'is_active = false' => 'is_active'] as $change => $name) {
+        $hash = Hash::make('another password');
+        foreach (["select set_password('%s', '{$hash}')" => 'password', "update users set is_active = false where id = '%s'" => 'is_active'] as $change => $name) {
             $user = $this->createUser($this->tenantA, "{$name}@a.test");
-            $administrator = $this->connect();
-            pg_query($administrator, "update users set {$change} where id = '{$user->id}'");
+            $administrator = $this->connectAs($this->admin);
+            $this->assertNotFalse(pg_query($administrator, sprintf($change, $user->id)));
 
             $config = DB::connection('pgsql_auth')->getConfig();
             $auth = pg_connect("host='{$config['host']}' port='{$config['port']}' dbname='{$config['database']}' user='{$config['username']}' password='{$config['password']}'", PGSQL_CONNECT_FORCE_NEW);
             // Closed after the test, also if it fails: an open transaction would block every later one.
             $this->connections[] = $auth;
             pg_query($auth, "begin; select set_config('app.current_tenant_id', '{$this->tenantA->id}', true)");
-            pg_send_query($auth, "select open_sign_in('{$user->id}', '{$user->password}', sha256('x'))");
+            pg_send_query($auth, "select open_sign_in('{$user->id}', '{$this->passwordOf($user)}', sha256('x'))");
             usleep(300_000);
             $this->assertTrue(pg_connection_busy($auth), $name);
 
@@ -391,12 +392,15 @@ class SignInTest extends IdentityTestCase
     {
         $migration = require database_path(self::MIGRATION);
         $other = $this->createUser($this->tenantB, 'other@b.test');
+        $before = [$this->passwordOf($this->user), $this->passwordOf($other)];
         $this->owner()->table('tenants')->where('id', $this->tenantB->id)->update(['status' => 'suspended']);
-        $before = [$this->user->password, $other->password];
+        $access = [require database_path('migrations/2027_01_16_000001_record_access_changes.php'), require database_path('migrations/2027_01_16_000002_protect_access.php')];
         $later = require database_path('migrations/2027_01_14_000001_end_sign_ins_on_time.php');
         $timeout = fn () => DB::scalar("select current_setting('lock_timeout')");
 
-        DB::usingConnection('pgsql_owner', function () use ($migration, $later, $timeout) {
+        DB::usingConnection('pgsql_owner', function () use ($migration, $later, $access, $timeout) {
+            DB::transaction(fn () => $access[1]->down());
+            DB::transaction(fn () => $access[0]->down());
             DB::transaction(fn () => $later->down());
             // Neither direction makes everyone wait behind it.
             $this->assertSame('10s', DB::transaction(function () use ($migration, $timeout) {
@@ -416,6 +420,8 @@ class SignInTest extends IdentityTestCase
                 return $timeout();
             }));
             DB::transaction(fn () => $later->up());
+            DB::transaction(fn () => $access[0]->up());
+            DB::transaction(fn () => $access[1]->up());
         });
 
         $kept = fn (User $user, Tenant $tenant) => $this->asOwner(fn (Connection $owner) => $owner->scalar('select password_hash from user_passwords where user_id = ?', [$user->id]), $tenant);

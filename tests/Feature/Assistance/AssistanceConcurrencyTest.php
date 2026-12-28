@@ -70,7 +70,7 @@ class AssistanceConcurrencyTest extends AssistanceTestCase
         $request = $this->approved();
         $allocation = $this->allocate($request, 600);
 
-        $moving = $this->lockFamily();
+        $moving = $this->connectAs($this->admin, $this->lockFamily());
         pg_query_params($moving, 'update families set branch_id = $1', [$this->branches['A2']]);
         $process = $this->startProcess('deliver', $request->id, $allocation->id);
         $this->commit($moving, 1);
