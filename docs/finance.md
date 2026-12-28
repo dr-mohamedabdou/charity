@@ -313,7 +313,7 @@ Besides row-level security, forced on all seven tables:
 | Amounts are positive numbers | Check constraint |
 | What is recorded starts as a draft; posted and cancelled transactions never change | Column privileges, policy |
 | Nothing is edited in the act of posting | Trigger |
-| Numbers of posted transactions run on without gaps; nobody chooses one | Trigger with a lock |
+| Numbers of posted transactions run on without gaps; nobody chooses one | Trigger with a lock. SQL that posts by hand must lock the accounts first, like the application; otherwise the two can wait for each other, and PostgreSQL ends one of them |
 | Only income, and not its reversal, and what belongs to a delivery may be posted by whoever recorded it | Check constraint |
 | No overspending, one opening balance and nothing before it, active accounts only | Trigger that locks the accounts. It can wait until two postings are both done, but never be skipped |
 | An account ends only when empty and without drafts | Trigger |
@@ -529,9 +529,31 @@ deliver or reverse money also need the financial permission [above](#payments-of
 
 - [ ] `php artisan migrate:status --database=pgsql_owner` shows all twenty as `Ran`.
 - [ ] The query below returns 13 rows, all `t`.
+- [ ] If an earlier version of finance was in use: [the numbers](#numbers-from-before-the-upgrade) are right.
 - [ ] A user with `financial_accounts.view` but no assignment gets an empty list from `GET /financial-accounts`.
 
 ```sql
 SELECT relname, relrowsecurity AND relforcerowsecurity AS isolated FROM pg_class
 WHERE relkind = 'r' AND relname LIKE 'financial\_%';
 ```
+
+### Numbers from before the upgrade
+
+Since `2027_01_12_000001` PostgreSQL gives out the numbers of transactions. It neither checks nor changes earlier ones. This does, as the owner role, for every organization; it changes nothing:
+
+```sql
+DO $$
+DECLARE
+    organization uuid;
+    posted bigint;
+    highest bigint;
+BEGIN
+    FOR organization IN SELECT id FROM tenants LOOP
+        PERFORM set_config('app.current_tenant_id', organization::text, true);
+        SELECT count(*), COALESCE(max(transaction_number), 0) INTO posted, highest FROM financial_transactions WHERE status = 'posted';
+        RAISE NOTICE '% %: % posted, highest number %', CASE WHEN posted = highest THEN 'right' ELSE 'LOOK AT' END, organization, posted, highest;
+    END LOOP;
+END $$;
+```
+
+Where the two differ, numbers were skipped, which no version of the application does: find out how. They cannot be changed any more, and new ones follow the highest. If that is close to 2147483647, the largest possible, stop: soon nothing more could be posted.

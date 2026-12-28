@@ -522,12 +522,12 @@ If only the database was damaged, still do not use the present files without com
 | `financial_document.contents_deleted` | Nothing: `delete-again` did it |
 | `.deletion_confirmed` without `.contents_deleted` | Two people decide again |
 | `financial_document.downloaded` | Nothing. But the history no longer shows who had the file. Keep the log |
-| Uploads, acceptances, rejections, rules | Upload and decide again, at their place in the log. **A new upload must be scanned before it can be accepted**, and an expense may need accepted evidence before it is posted again: run the scan by hand each time. An uploaded file is not found through the log alone; people may still have the receipt |
+| Uploads, acceptances, rejections, rules | Upload and decide again, at their place in the log. **A new upload must be scanned before it can be accepted**, and an expense may need accepted evidence before it is posted again: run the scan by hand each time. **Whoever uploaded the document or recorded the transaction at first must not accept it now.** The application knows only the people of this time, so nothing enforces this; the first ones are in the old database. An uploaded file is not found through the log alone; people may still have the receipt |
 
 ### The first scan after a restore
 
 After the first pass, run `php artisan documents:check` once more. **What it still says the next run deletes must be right**: compare each with the log, and place a hold where in doubt.
-For those marked `unscannable`, the log does not help, because it does not name scans that found nothing. Such a file may have been scanned clean since the backup. So place its transaction on hold, run `documents:scan --again` after the scan below, and release the hold after that.
+For those marked `unscannable`, the log does not help, because it does not name scans that found nothing. Such a file may have been scanned clean since the backup. So place its transaction on hold until the second scan below is done.
 
 Only then run it by hand, like the commands after step 5. It deletes what `check` named, and scans what waits:
 
@@ -535,10 +535,20 @@ Only then run it by hand, like the commands after step 5. It deletes what `check
 systemd-run --pipe --wait -p User=www-data -p WorkingDirectory=/srv/charity -p EnvironmentFile=/etc/charity/scanner.env php artisan documents:scan
 ```
 
-From then on it can run as often as the third pass needs it. Leave the timers off: the clean-up must wait until the end.
+**Then run it once more with `--again`**, right away and also if `check` named nothing. It tries every file that is `failed` or `unscannable` again. Without this, a file that was scanned clean since the backup can pass its 7 days during
+the third pass, and the next scan deletes it. For what `GET /financial-documents/scanning` still shows as `unscannable`, place the transaction on hold where in doubt.
 
-**If a rule asks for evidence before posting and the receipt cannot be found**, the transaction cannot be posted again, and neither can what depends on it. The organization decides whether to add a rule with
-`follow_up` for that kind and amount. It stays on record, and the transaction is listed as missing evidence. Afterwards the organization adds the old rule again.
+From then on the scan can run as often as the third pass needs it. Leave the timers off: the clean-up must wait until the end.
+
+**If a rule asks for evidence before posting and the receipt cannot be found**, the transaction cannot be posted again, and neither can what depends on it. The organization decides whether to make the rule milder for a moment:
+
+1. In `GET /financial-document-rules`, find the rule that asks for it, among those with `is_current`, and note its `kind` and `amount_from`.
+2. Add a rule with **the same `kind` and the same `amount_from`**, not the amount of the transaction, and with `follow_up`. With another amount, it would stay in force beside the old rule.
+3. Post the transaction. It is listed as missing evidence.
+4. Add the rule once more with the same two values and `before_posting`. If the answer is "This is the rule already.", step 2 used another amount: add `before_posting` for that amount too.
+5. Look at the list of rules again: only those with `is_current` count. No `follow_up` that you added may be among them.
+
+All of this stays on record.
 
 ### The end of a restore
 

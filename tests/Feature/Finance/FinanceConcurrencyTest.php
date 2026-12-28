@@ -220,6 +220,22 @@ class FinanceConcurrencyTest extends FinanceTestCase
         $this->assertSame(30000, $this->balance($box));
     }
 
+    /** Two postings already wait for each other at the number. This shows that the account is locked as well. */
+    public function test_postgresql_alone_waits_for_an_account_that_is_in_use(): void
+    {
+        $box = $this->account();
+        $this->postDraft($this->opening($box, 900));
+        $id = $this->payment($box, 600);
+        [$first, $second] = [$this->connect(), $this->connect()];
+        pg_query_params($first, 'select 1 from financial_accounts where id = $1 for update', [$box->id]);
+        pg_send_query_params($second, "update financial_transactions set status = 'posted', posted_at = now(), posted_by_user_id = $1 where id = $2", [$this->poster->id, $id]);
+        $this->waitUntilBlocked(1);
+        pg_query($first, 'commit');
+        $this->assertSame(1, pg_affected_rows(pg_get_result($second)));
+        pg_query($second, 'commit');
+        $this->assertSame(30000, $this->balance($box));
+    }
+
     private function payment(FinancialAccount $account, int $amount): string
     {
         return $this->draft($account, null, $amount, ['recorded_by_user_id' => $this->createUser($this->tenantA, uniqid().'@a.test')->id]);
