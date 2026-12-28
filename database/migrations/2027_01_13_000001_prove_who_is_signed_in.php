@@ -134,25 +134,28 @@ return new class extends Migration
     public function down(): void
     {
         DB::unprepared(<<<'SQL'
+            -- Everyone who reads users would wait behind this.
+            SET LOCAL lock_timeout = '10s';
+
             DROP TRIGGER users_password_and_sign_ins ON users;
             DROP FUNCTION keep_password_and_sign_ins(), open_sign_in(uuid, text, bytea), find_password(text), end_sign_in(), current_actor(), presented_sign_in();
             DROP TABLE user_sign_ins, user_passwords;
             SQL);
     }
 
-    /** The quoted role that signs people in. The application's role must not be able to act as it. */
+    /** The quoted role that signs people in. The application's role must not be able to act as it, nor it as any other. */
     private function authRole(): string
     {
         $name = (string) config('database.connections.pgsql_auth.username');
-        $role = DB::selectOne("select rolsuper or rolbypassrls as unrestricted, pg_has_role(?::name, oid, 'member') as reachable, rolname = current_user as owner
-            from pg_roles where rolname = ?", [config('database.connections.pgsql.username'), $name]);
+        $role = DB::selectOne("select rolsuper or rolbypassrls as unrestricted, pg_has_role(?::name, oid, 'member') as reachable, rolname = current_user as owner,
+            exists (select 1 from pg_auth_members where member = pg_roles.oid) as has_others from pg_roles where rolname = ?", [config('database.connections.pgsql.username'), $name]);
 
         if ($role === null) {
             throw new RuntimeException("The role \"{$name}\", which signs people in, does not exist. Create it first, as docs/iam-architecture.md describes.");
         }
 
-        if ($role->unrestricted || $role->reachable || $role->owner || $name === config('database.connections.pgsql_scanner.username')) {
-            throw new RuntimeException("The role \"{$name}\", which signs people in, must be restricted, and separate from those of the application, the scanner and the owner.");
+        if ($role->unrestricted || $role->reachable || $role->has_others || $role->owner || $name === config('database.connections.pgsql_scanner.username')) {
+            throw new RuntimeException("The role \"{$name}\", which signs people in, must be restricted, a member of no other role, and separate from those of the application, the scanner and the owner.");
         }
 
         return $this->quote($name);

@@ -225,7 +225,7 @@ Known tricks to be tested: setting another organization before saving; postponin
 - A decision locks its round, so two people cannot decide the same step at once.
 - `READ COMMITTED` is required for approvals, as it already is for finance. A check that waited then sees what others saved.
 - **Rights count when the change is made.** If a role is taken away a moment later, the change stands. If the removal was saved first, the change is refused.
-- A sign-in that ends during a request does not undo what was already checked in it.
+- A sign-in that ends during a request does not undo what was already checked in it. What is checked later in it is refused.
 - Direct SQL that takes locks in another order can still block the application until PostgreSQL ends one of them.
 
 **Speed, measured** on a small database: about 0.01 ms for `current_actor()` and 0.02 ms for one check of a right. A posting needs perhaps 6 to 12. It should be well under a millisecond, but this must be measured again with a realistic amount of data. Lists and reports do not use these checks.

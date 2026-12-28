@@ -107,6 +107,7 @@ role with direct SQL, and existing data are kept:
 Added with the approved design:
 
 - Everyone named in such a change is the person who is signed in, as `current_actor()` gives it. That also holds for allocating, releasing, delivering, closing and reversing, with their permissions.
+- Whatever relies on `current_actor()` for a change requires `READ COMMITTED`. Otherwise someone who signed out could go on in a transaction that is still open.
 - Users, roles, branch access and workflows change only for a signed-in person who may do it in the application.
 - Eligibility is checked when a request is submitted, finally approved, allocated and delivered, by the application's present rules.
 - **A new rule:** nothing more is allocated or delivered on a request that contradicts the conditions above. It can be reversed and closed.

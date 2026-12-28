@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Identity;
 
+use App\Domain\Identity\IdentityServiceProvider;
 use App\Domain\Identity\Models\User;
 use App\Domain\Identity\Services\SignIns;
 use App\Domain\Identity\Services\UserService;
@@ -82,6 +83,26 @@ class SignInTest extends IdentityTestCase
         $this->assertSame($this->user->id, $this->actor($secret));
         $this->asOwner(fn (Connection $owner) => $owner->update('update user_sign_ins set expires_at = now()'));
         $this->assertNull($this->actor($secret));
+    }
+
+    public function test_an_open_transaction_does_not_outlast_the_sign_in(): void
+    {
+        $secret = $this->openSignIn($this->user);
+        $this->asOwner(fn (Connection $owner) => $owner->update("update user_sign_ins set expires_at = clock_timestamp() + interval '1 second'"));
+
+        $this->withDatabaseTenant($this->tenantA, function () use ($secret) {
+            $this->assertSame($this->user->id, $this->currentActor($secret));
+            usleep(1_100_000);
+            $this->assertNull(DB::scalar('select current_actor()'));
+        });
+
+        // Nor one that was ended meanwhile by someone else.
+        $secret = $this->openSignIn($this->user);
+        $this->withDatabaseTenant($this->tenantA, function () use ($secret) {
+            $this->assertSame($this->user->id, $this->currentActor($secret));
+            $this->asOwner(fn (Connection $owner) => $owner->update('update user_sign_ins set ended_at = now()'));
+            $this->assertNull(DB::scalar('select current_actor()'));
+        });
     }
 
     public function test_the_runtime_role_can_neither_read_nor_create_a_sign_in(): void
@@ -220,6 +241,39 @@ class SignInTest extends IdentityTestCase
         $this->actingAs($this->user)->withSession([SignIns::SESSION_KEY => $secret])->getJson(self::A.'/me')->assertUnauthorized();
     }
 
+    /** Hashing it again would be a new password, which ends the sign-in that is being opened. */
+    public function test_signing_in_works_with_a_password_of_another_strength(): void
+    {
+        $hash = password_hash(self::PASSWORD, PASSWORD_BCRYPT, ['cost' => 5]);
+        $this->assertTrue(Hash::needsRehash($hash));
+        $this->withDatabaseTenant($this->tenantA, fn () => DB::table('users')->where('id', $this->user->id)->update(['password' => $hash]));
+
+        $this->login()->assertNoContent();
+        $this->app['auth']->forgetGuards();
+
+        $this->getJson(self::A.'/me')->assertOk();
+    }
+
+    public function test_sessions_cannot_be_kept_where_the_secret_would_be_exposed(): void
+    {
+        $boot = function (string $driver): void {
+            config(['session.driver' => $driver]);
+            (new IdentityServiceProvider($this->app))->boot();
+        };
+        $boot('file');
+
+        foreach (['database', 'cookie'] as $driver) {
+            try {
+                $boot($driver);
+                $this->fail("Accepted {$driver}.");
+            } catch (RuntimeException $e) {
+                $this->assertStringContainsString('SESSION_DRIVER', $e->getMessage());
+            }
+        }
+
+        $this->assertStringContainsString("env('SESSION_DRIVER', 'file')", file_get_contents(config_path('session.php')));
+    }
+
     public function test_signing_in_again_ends_the_earlier_sign_in(): void
     {
         $this->login()->assertNoContent();
@@ -260,6 +314,10 @@ class SignInTest extends IdentityTestCase
         $this->actingAs($this->user)->withSession([SignIns::SESSION_KEY => $foreign])->getJson(self::A.'/me')->assertUnauthorized();
 
         $this->signedInAs($this->user)->getJson(self::A.'/me')->assertOk();
+
+        // Nothing else that the refused session held is kept.
+        $this->actingAs($this->user)->withSession([SignIns::SESSION_KEY => $foreign, 'left' => 'over'])->getJson(self::A.'/me')->assertUnauthorized();
+        $this->assertFalse(session()->has('left'));
     }
 
     public function test_every_route_that_needs_a_user_presents_the_sign_in(): void
@@ -295,6 +353,8 @@ class SignInTest extends IdentityTestCase
 
             $config = DB::connection('pgsql_auth')->getConfig();
             $auth = pg_connect("host='{$config['host']}' port='{$config['port']}' dbname='{$config['database']}' user='{$config['username']}' password='{$config['password']}'", PGSQL_CONNECT_FORCE_NEW);
+            // Closed after the test, also if it fails: an open transaction would block every later one.
+            $this->connections[] = $auth;
             pg_query($auth, "begin; select set_config('app.current_tenant_id', '{$this->tenantA->id}', true)");
             pg_send_query($auth, "select open_sign_in('{$user->id}', '{$user->password}', sha256('x'))");
             usleep(300_000);
@@ -302,7 +362,6 @@ class SignInTest extends IdentityTestCase
 
             pg_query($administrator, 'commit');
             $this->assertSame('f', pg_fetch_result(pg_get_result($auth), 0, 0), $name);
-            pg_close($auth);
         }
     }
 
@@ -321,16 +380,29 @@ class SignInTest extends IdentityTestCase
         $other = $this->createUser($this->tenantB, 'other@b.test');
         $this->owner()->table('tenants')->where('id', $this->tenantB->id)->update(['status' => 'suspended']);
         $before = [$this->user->password, $other->password];
+        $later = require database_path('migrations/2027_01_14_000001_end_sign_ins_on_time.php');
+        $timeout = fn () => DB::scalar("select current_setting('lock_timeout')");
 
-        DB::usingConnection('pgsql_owner', function () use ($migration) {
-            DB::transaction(fn () => $migration->down());
+        DB::usingConnection('pgsql_owner', function () use ($migration, $later, $timeout) {
+            DB::transaction(fn () => $later->down());
+            // Neither direction makes everyone wait behind it.
+            $this->assertSame('10s', DB::transaction(function () use ($migration, $timeout) {
+                $migration->down();
+
+                return $timeout();
+            }));
             $this->assertSame(0, DB::table('pg_class')->whereIn('relname', ['user_passwords', 'user_sign_ins'])->count());
             // Old code goes on writing.
             DB::transaction(function () {
                 DB::select("select set_config('app.current_tenant_id', ?, true)", [$this->tenantA->id]);
                 DB::table('users')->where('id', $this->user->id)->update(['name' => 'Changed by old code']);
             });
-            DB::transaction(fn () => $migration->up());
+            $this->assertSame('10s', DB::transaction(function () use ($migration, $timeout) {
+                $migration->up();
+
+                return $timeout();
+            }));
+            DB::transaction(fn () => $later->up());
         });
 
         $kept = fn (User $user, Tenant $tenant) => $this->asOwner(fn (Connection $owner) => $owner->scalar('select password_hash from user_passwords where user_id = ?', [$user->id]), $tenant);
@@ -342,7 +414,8 @@ class SignInTest extends IdentityTestCase
     {
         $migration = require database_path(self::MIGRATION);
 
-        foreach (['no_such_role', DB::getConfig('username'), $this->owner()->getConfig('username'), config('database.connections.pgsql_scanner.username')] as $name) {
+        // The first comes with PostgreSQL and is a member of other roles, so it has their rights too.
+        foreach (['pg_monitor', 'no_such_role', DB::getConfig('username'), $this->owner()->getConfig('username'), config('database.connections.pgsql_scanner.username')] as $name) {
             config(['database.connections.pgsql_auth.username' => $name]);
 
             try {
