@@ -73,18 +73,22 @@ class DocumentStore
         return $contents;
     }
 
-    /** Also one that was set aside. Whether there was a file. */
+    /** Also one that was set aside. Whether this deleted a file. */
     public function delete(string $tenantId, string $documentId): bool
     {
-        $paths = $this->paths($tenantId, $documentId);
+        $deleted = count(array_filter($this->paths($tenantId, $documentId), $this->unlink(...)));
 
-        foreach ($paths as $path) {
-            if (! @unlink($path)) {
-                throw new RuntimeException("The file of document {$documentId} could not be deleted.");
-            }
+        // If another program was faster, it is gone all the same.
+        if (! $this->isGone($tenantId, $documentId)) {
+            throw new RuntimeException("The file of document {$documentId} could not be deleted.");
         }
 
-        return $paths !== [];
+        return $deleted > 0;
+    }
+
+    protected function unlink(string $path): bool
+    {
+        return @unlink($path);
     }
 
     /** Not even set aside. */

@@ -2,6 +2,7 @@
 
 namespace App\Domain\Documents;
 
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -24,7 +25,8 @@ class DeletionList
                 return;
             }
 
-            // Half a line, from when the server stopped or the disk was full. Its file was not deleted yet.
+            // Half a line, from when the server stopped or the disk was full, or damaged later. Whatever it named is added again,
+            // because the database knows it.
             $rest = $this->rest($contents);
             $size = strlen($contents) - strlen($rest);
             // Whoever edited the list may have left out the last end of a line.
@@ -33,6 +35,10 @@ class DeletionList
             if (($rest !== '' && ! ftruncate($file, $size)) || @fwrite($file, $line) !== strlen($line) || ! @fsync($file)) {
                 @ftruncate($file, $size);
                 $this->fail();
+            }
+
+            if ($rest !== '') {
+                Log::channel('security')->warning('document_deletion_list.half_line_removed', ['line' => Str::limit($rest, 120)]);
             }
         } finally {
             fclose($file);
@@ -45,7 +51,16 @@ class DeletionList
         $file = $this->open();
 
         try {
-            $this->parse((string) stream_get_contents($file));
+            $contents = (string) stream_get_contents($file);
+            $this->parse($contents);
+
+            // Room for a line. Otherwise a hold would come too late, although the file is still there.
+            $size = strlen($contents);
+            $hasRoom = @fwrite($file, str_repeat("\n", 100)) === 100 && fflush($file);
+
+            if (! ftruncate($file, $size) || ! $hasRoom) {
+                $this->fail();
+            }
         } finally {
             fclose($file);
         }
@@ -56,8 +71,11 @@ class DeletionList
         return is_file($this->path());
     }
 
-    /** @return list<array{string, string}> Tenant and document. */
-    public function entries(): array
+    /**
+     * @param  bool  $isComplete  Whether also half a line at the end is an error, because the list may be a damaged copy.
+     * @return list<array{string, string}> Tenant and document.
+     */
+    public function entries(bool $isComplete = false): array
     {
         $contents = @file_get_contents($this->path());
 
@@ -65,7 +83,17 @@ class DeletionList
             throw new RuntimeException('The list of deleted documents cannot be read. See DOCUMENTS_DELETION_LIST.');
         }
 
+        if ($isComplete && ($rest = $this->rest($contents)) !== '') {
+            throw new RuntimeException('The last line of the list of deleted documents is not complete. Correct it from another copy or the security log, or take it out if it cannot be known: '.Str::limit($rest, 120));
+        }
+
         return $this->parse($contents);
+    }
+
+    /** @return array<string, int> Tenant and document with a slash between them as keys. Empty if there is no list. */
+    public function names(): array
+    {
+        return $this->exists() ? array_flip(array_map(fn (array $entry) => strtolower(implode('/', $entry)), $this->entries())) : [];
     }
 
     /** @return list<array{string, string}> */

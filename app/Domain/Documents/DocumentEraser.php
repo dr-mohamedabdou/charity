@@ -21,17 +21,21 @@ class DocumentEraser
 
     public function __construct(private readonly DocumentStore $store, private readonly DeletionList $list) {}
 
-    /** @return int How many files should be gone and are not. */
+    /** @return int How many deletions are not complete: the file is still there, or the list does not name it. */
     public function erase(): int
     {
         $failed = 0;
+        $listed = $this->listed();
 
         foreach ($this->tenants() as $tenant) {
             $due = $this->within($tenant, fn (Connection $database) => $database->select('select document_id, kind from document_erasures_due d
                 where not exists (select 1 from document_erasures e where e.tenant_id = d.tenant_id and e.document_id = d.document_id)'));
-            // Whatever a run before could not finish, or a restore of the files brought back.
-            $left = array_filter($this->within($tenant, fn (Connection $database) => $database->select('select document_id, null as kind from document_erasures')),
-                fn (object $document) => ! $this->store->isGone($tenant, $document->document_id));
+            $erased = $this->within($tenant, fn (Connection $database) => $database->select('select document_id, null as kind from document_erasures'));
+            // Whatever a run before could not finish, a restore of the files brought back, or the list lost.
+            $left = array_filter($erased, fn (object $document) => ! $this->store->isGone($tenant, $document->document_id)
+                || ($listed !== null && ! isset($listed["{$tenant}/{$document->document_id}"])));
+            // Nobody knows whether it names them.
+            $failed += (int) ($listed === null && $erased !== [] && $left === []);
 
             foreach ([...$due, ...$left] as $document) {
                 $failed += (int) ! $this->eraseOne($tenant, $document->document_id, $document->kind);
@@ -44,14 +48,17 @@ class DocumentEraser
     /**
      * What going back to a backup brought back of those on the list.
      *
-     * @return array{listed: int, back: list<array{string, string}>}
+     * @return array{listed: int, back: list<array{string, string}>, code: string} The code changes with the documents.
      */
     public function broughtBack(): array
     {
-        $entries = array_values(array_unique($this->list->entries(), SORT_REGULAR));
+        $entries = array_values(array_unique($this->list->entries(isComplete: true), SORT_REGULAR));
 
-        return ['listed' => count($entries), 'back' => array_values(array_filter($entries, fn (array $entry) => ! $this->store->isGone(...$entry)
-            || $this->within($entry[0], fn (Connection $database) => $database->select('select 1 from documents d where id = ? and not exists (select 1 from document_erasures e where e.tenant_id = d.tenant_id and e.document_id = d.id)', [$entry[1]])) !== []))];
+        $back = array_values(array_filter($entries, fn (array $entry) => ! $this->store->isGone(...$entry)
+            || $this->within($entry[0], fn (Connection $database) => $database->select('select 1 from documents d where id = ? and not exists (select 1 from document_erasures e where e.tenant_id = d.tenant_id and e.document_id = d.id)', [$entry[1]])) !== []));
+        sort($back);
+
+        return ['listed' => count($entries), 'back' => $back, 'code' => count($back).'-'.substr(hash('sha256', json_encode($back)), 0, 8)];
     }
 
     /** Once more, and says so in a database that does not know it. Holds do not matter: the file was deleted before. */
@@ -62,6 +69,20 @@ class DocumentEraser
             SQL, [$document]));
         $this->store->delete($tenant, $document);
         Log::channel('security')->info('financial_document.contents_deleted', [...$this->entity($tenant, $document), 'reason' => 'listed']);
+    }
+
+    /** @return array<string, int>|null Null if it cannot be read. */
+    private function listed(): ?array
+    {
+        try {
+            return $this->list->names();
+        } catch (RuntimeException $e) {
+            if (Cache::add('documents.list_unusable', true, now()->addMinutes(15))) {
+                Log::channel('security')->warning('document_deletion_list.unusable', ['reason' => $e->getMessage()]);
+            }
+
+            return null;
+        }
     }
 
     private function eraseOne(string $tenant, string $document, ?string $kind): bool

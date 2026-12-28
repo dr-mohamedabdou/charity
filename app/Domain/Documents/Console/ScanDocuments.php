@@ -46,7 +46,7 @@ class ScanDocuments extends Command
         $this->info($scanned === null ? 'Another process is scanning already.' : "Scanned: {$scanned}.");
 
         if ($notErased > 0) {
-            $this->error("Files that should be deleted and are not: {$notErased}. The security log says why.");
+            $this->error("Deletions that are not complete: {$notErased}. The security log says why.");
 
             return self::FAILURE;
         }

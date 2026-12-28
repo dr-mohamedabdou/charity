@@ -604,6 +604,29 @@ class DocumentKeepingTest extends FinanceTestCase
         $this->send($this->first, 'GET', "/financial-documents/{$id}/download")->assertConflict()->assertJson(['message' => 'The document was removed.']);
     }
 
+    public function test_a_file_that_goes_just_before_it_is_read_is_explained(): void
+    {
+        $id = $this->clean($this->expense());
+        $this->request($id)->assertOk();
+        $this->app->instance(DocumentStore::class, new class(function () use ($id) {
+            $this->stepDirectly($id, 'deletion_confirmed', $this->second, ['request_id' => $this->openRequest($id)]);
+            Storage::disk(DocumentStore::DISK)->delete("{$this->tenantA->id}/{$id}");
+        }) extends DocumentStore
+        {
+
+            public function __construct(private readonly \Closure $meanwhile) {}
+
+            public function read(string $tenantId, string $documentId, string $keyName, string $sha256): string
+            {
+                ($this->meanwhile)();
+
+                return parent::read($tenantId, $documentId, $keyName, $sha256);
+            }
+        });
+        $this->send($this->first, 'GET', "/financial-documents/{$id}/download")->assertConflict()->assertJson(['message' => 'The file was deleted for good.']);
+        $this->assertNotContains('financial_document.unreadable', $this->loggedEvents());
+    }
+
     public function test_whoever_may_only_upload_learns_nothing_about_decisions(): void
     {
         $expense = $this->expense();
@@ -709,15 +732,7 @@ class DocumentKeepingTest extends FinanceTestCase
 
         config(['documents.deletion_list' => $this->list]);
         $store = app(DocumentStore::class);
-        $this->app->instance(DocumentStore::class, new class($ids[0]) extends DocumentStore
-        {
-            public function __construct(private readonly string $stuck) {}
-
-            public function delete(string $tenantId, string $documentId): bool
-            {
-                return $documentId === $this->stuck ? throw new RuntimeException('It cannot be deleted.') : parent::delete($tenantId, $documentId);
-            }
-        });
+        $this->app->instance(DocumentStore::class, $this->stuckStore($ids[0]));
         $this->erase(1, isComplete: false);
         $this->assertSame([true, false], array_map($this->hasFile(...), $ids));
         // It is final all the same, and the next run makes up for it.
@@ -768,11 +783,20 @@ class DocumentKeepingTest extends FinanceTestCase
         $this->assertSame('clean', $this->describe($deleted)['state']);
 
         // Shown first, because the list could be a wrong one.
-        $this->artisan('documents:delete-again')->expectsOutputToContain("would be deleted: {$this->tenantA->id}/{$deleted}")->expectsOutputToContain('--confirm=2')->assertFailed();
-        $this->artisan('documents:delete-again', ['--confirm' => 1])->assertFailed();
+        $this->artisan('documents:delete-again')->expectsOutputToContain("would be deleted: {$this->tenantA->id}/{$deleted}")->assertFailed();
+        $code = $this->shownCode();
+        // For another list with as many documents, the code is another.
+        foreach ([2, '2-00000000'] as $wrong) {
+            $this->artisan('documents:delete-again', ['--confirm' => $wrong])->assertFailed();
+        }
+        // The copy of the list was cut off.
+        $list = file_get_contents($this->list);
+        file_put_contents($this->list, substr($list, 0, -2));
+        $this->assertThrows(fn () => $this->artisan('documents:delete-again', ['--confirm' => $code])->run(), RuntimeException::class, 'is not complete');
+        file_put_contents($this->list, $list);
         $this->assertTrue($this->hasFile($deleted));
         $before = count(array_keys($this->loggedEvents(), 'financial_document.contents_deleted'));
-        $this->artisan('documents:delete-again', ['--confirm' => 2])->expectsOutputToContain('On the list: 2. Deleted again: 2.')->assertSuccessful();
+        $this->artisan('documents:delete-again', ['--confirm' => $code])->expectsOutputToContain('On the list: 2. Deleted again: 2.')->assertSuccessful();
         $this->assertSame($before + 2, count(array_keys($this->loggedEvents(), 'financial_document.contents_deleted')));
         $this->assertSame([false, true], array_map($this->hasFile(...), [$deleted, $kept]));
         $this->assertSame([], $disk->allFiles('.set-aside'));
@@ -783,6 +807,173 @@ class DocumentKeepingTest extends FinanceTestCase
         // A line that nobody can read could be a file that must go.
         file_put_contents($this->list, "damaged\n", FILE_APPEND);
         $this->assertThrows(fn () => $this->artisan('documents:delete-again')->run(), RuntimeException::class, 'is damaged');
+    }
+
+    public function test_one_file_does_not_stop_the_others_from_being_deleted_again(): void
+    {
+        $expense = $this->expense();
+        $ids = [$this->clean($expense), $this->clean($expense)];
+        sort($ids);
+        array_map(fn (string $id) => app(DeletionList::class)->add($this->tenantA->id, $id), $ids);
+        $store = app(DocumentStore::class);
+        $this->app->instance(DocumentStore::class, $this->stuckStore($ids[0]));
+        $this->artisan('documents:delete-again', ['--confirm' => $this->shownCode()])->expectsOutputToContain("not deleted: {$this->tenantA->id}/{$ids[0]}")->expectsOutputToContain('Deleted again: 1.')->assertFailed();
+        $this->assertSame([true, false], array_map($this->hasFile(...), $ids));
+        $this->app->instance(DocumentStore::class, $store);
+        $this->artisan('documents:delete-again', ['--confirm' => $this->shownCode()])->expectsOutputToContain('Deleted again: 1.')->assertSuccessful();
+        $this->assertFalse($this->hasFile($ids[0]));
+    }
+
+    public function test_the_list_names_a_file_before_it_goes(): void
+    {
+        $id = $this->clean($this->expense());
+        $this->request($id)->assertOk();
+        $this->confirm($id)->assertOk();
+        $this->app->instance(DocumentStore::class, $store = new class(fn () => [app(DeletionList::class)->entries(), $this->describe($id)['state'], $this->rows('document_erasures') !== []]) extends DocumentStore
+        {
+            public array $before = [];
+
+            public function __construct(private readonly \Closure $look) {}
+
+            public function delete(string $tenantId, string $documentId): bool
+            {
+                $this->before[] = ($this->look)();
+
+                return parent::delete($tenantId, $documentId);
+            }
+        });
+        $this->erase(1);
+        $this->assertSame([[[[$this->tenantA->id, $id]], 'deleted', true]], $store->before);
+    }
+
+    /** A limit for the size of files does what a full disk does. */
+    public function test_a_full_disk_leaves_the_list_as_it_was(): void
+    {
+        $id = $this->clean($expense = $this->expense());
+        $this->request($id)->assertOk();
+        $this->confirm($id)->assertOk();
+        // 1024 bytes are allowed.
+        $list = str_repeat("\n", 974);
+        app(DeletionList::class)->ensureUsable();
+        $this->assertSame('', file_get_contents($this->list));
+        file_put_contents($this->list, $list);
+        $code = 'require "vendor/autoload.php"; $app = require "bootstrap/app.php"; $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); config(["logging.default" => "null", "logging.channels.security.driver" => "null"]);
+            try { $list = $app->make(App\Domain\Documents\DeletionList::class); '.'%s'.' echo "written"; } catch (RuntimeException $e) { echo $e->getMessage(); }';
+        foreach (['$list->ensureUsable();', '$list->add("'.$this->tenantA->id.'", "'.$id.'");'] as $call) {
+            $process = new Process(['bash', '-c', "trap '' XFSZ; ulimit -f 1; exec \"$@\"", 'bash', PHP_BINARY, '-r', str_replace('%s', $call, $code)], base_path(), ['APP_ENV' => 'testing', 'DOCUMENTS_DELETION_LIST' => $this->list], timeout: 20);
+            $process->run();
+            $this->assertStringContainsString('cannot be written', $process->getOutput().$process->getErrorOutput());
+            clearstatcache();
+            $this->assertSame($list, file_get_contents($this->list), $call);
+        }
+        // Nothing is final before there is room, so a hold still helps.
+        $this->app->instance(DeletionList::class, new class extends DeletionList
+        {
+            public function ensureUsable(): void
+            {
+                throw new RuntimeException('full');
+            }
+        });
+        $this->erase(0, isComplete: false);
+        $this->assertSame([], $this->rows('document_erasures'));
+        $this->hold($expense, true)->assertOk();
+    }
+
+    public function test_the_list_is_completed_from_the_database(): void
+    {
+        $id = $this->clean($this->expense());
+        $this->request($id)->assertOk();
+        $this->confirm($id)->assertOk();
+        $this->erase(1);
+        // Lost, or half of its line.
+        foreach (['', substr(file_get_contents($this->list), 0, -2)] as $damaged) {
+            file_put_contents($this->list, $damaged);
+            $this->artisan('documents:check')->expectsOutputToContain("not listed: {$this->tenantA->id}/{$id}")->assertFailed();
+            $this->erase(0);
+            $this->assertSame([[$this->tenantA->id, $id]], app(DeletionList::class)->entries());
+            $this->artisan('documents:check')->assertSuccessful();
+        }
+        $this->assertContains('document_deletion_list.half_line_removed', $this->loggedEvents());
+        file_put_contents($this->list, "damaged\n");
+        $this->erase(0, isComplete: false);
+        $this->assertContains('document_deletion_list.unusable', $this->loggedEvents());
+        $this->artisan('documents:check')->expectsOutputToContain('is damaged')->expectsOutputToContain('Problems: 1.')->assertFailed();
+    }
+
+    public function test_a_file_that_another_program_deleted_is_no_failure(): void
+    {
+        [$one, $two] = [$this->clean($expense = $this->expense()), $this->clean($expense)];
+        $store = new class extends DocumentStore
+        {
+            public bool $isStuck = false;
+
+            protected function unlink(string $path): bool
+            {
+                return $this->isStuck ? false : unlink($path) && false;
+            }
+        };
+        $this->assertFalse($store->delete($this->tenantA->id, $one));
+        $this->assertFalse($this->hasFile($one));
+        $store->isStuck = true;
+        $this->assertThrows(fn () => $store->delete($this->tenantA->id, $two), RuntimeException::class, 'could not be deleted');
+    }
+
+    /** After a restore, the database may not know that such a file was found clean or put on hold since. */
+    public function test_the_comparison_names_files_that_go_because_they_cannot_be_scanned(): void
+    {
+        $id = $this->uploading($expense = $this->expense())->json('id');
+        $this->scan($id, 'unscannable');
+        $path = "{$this->tenantA->id}/{$id}";
+        $line = "the next run of documents:scan deletes (unscannable): {$path}";
+        $output = function () {
+            Artisan::call('documents:check');
+
+            return Artisan::output();
+        };
+        $this->assertStringNotContainsString($line, $output());
+        $this->ageScans($id, '8 days');
+        $this->assertStringContainsString($line, $output());
+        $this->hold($expense, true)->assertOk();
+        $this->assertStringNotContainsString($line, $output());
+        $this->hold($expense, false)->assertOk();
+        $this->erase(1);
+        $this->assertStringNotContainsString($line, $output());
+
+        // Before the hold, it may have been deleted. If the hold came in time, the file must be there.
+        $this->hold($expense, true)->assertOk();
+        $this->assertStringContainsString('Checked: 0. Problems: 0.', $output());
+        $this->owner()->transaction(function ($owner) {
+            $owner->select("select set_config('app.current_tenant_id', ?, true)", [$this->tenantA->id]);
+            $owner->update("update financial_document_holds set created_at = created_at - interval '2 days'");
+        });
+        $this->assertStringContainsString("missing: {$path}", $output());
+        // The first week counts as well.
+        $this->hold($expense, false)->assertOk();
+        $this->assertStringContainsString('Checked: 0. Problems: 0.', $output());
+        $this->ageScans($id, '-5 days');
+        $this->assertStringContainsString("missing: {$path}", $output());
+    }
+
+    /** Cannot delete one of the files. */
+    private function stuckStore(string $stuck): DocumentStore
+    {
+        return new class($stuck) extends DocumentStore
+        {
+            public function __construct(private readonly string $stuck) {}
+
+            public function delete(string $tenantId, string $documentId): bool
+            {
+                return $documentId === $this->stuck ? throw new RuntimeException('It cannot be deleted.') : parent::delete($tenantId, $documentId);
+            }
+        };
+    }
+
+    private function shownCode(): string
+    {
+        Artisan::call('documents:delete-again');
+        $this->assertSame(1, preg_match('/--confirm=([0-9]+-[0-9a-f]{8})\./', Artisan::output(), $match));
+
+        return $match[1];
     }
 
     public function test_records_are_compared_with_files(): void

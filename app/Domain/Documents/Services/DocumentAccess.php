@@ -80,6 +80,9 @@ class DocumentAccess
         try {
             $contents = $this->store->read($document->tenant_id, $document->id, $document->encryption_key, $document->sha256);
         } catch (DocumentUnreadable $e) {
+            // Deleted a moment ago. Then nothing is wrong with the server.
+            $state = DB::table('document_states')->where('document_id', $document->id)->value('state');
+            $state === 'clean' || $this->refuse($actor, $document, $this->reason($state), 409);
             Log::error($e->getMessage());
             $this->securityLog->failed('financial_document.unreadable', $this->entity($actor, $document));
             abort(500, 'The file cannot be read. Tell whoever runs the server.');

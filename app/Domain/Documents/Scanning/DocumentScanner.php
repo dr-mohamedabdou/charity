@@ -22,7 +22,7 @@ class DocumentScanner
     use WorksAsScanner;
 
     /** Never clean, and either infected, or not scannable for a week and not on hold. */
-    private const USELESS = <<<'SQL'
+    public const USELESS = <<<'SQL'
         select l.financial_transaction_id, s.document_id, min(s.result) as result from document_scans s
         join financial_transaction_documents l on l.tenant_id = s.tenant_id and l.document_id = s.document_id
         where not exists (select 1 from document_scans c where c.tenant_id = s.tenant_id and c.document_id = s.document_id and c.result = 'clean')

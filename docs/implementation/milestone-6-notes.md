@@ -117,3 +117,4 @@ were built last.
 - On hold, a removed document can be brought back after the 30 days as well. Otherwise a restore could make someone's decision to keep a file impossible to repeat.
 - The database records that a file is deleted before the file is, and the list names it in between. The other way round, a file that could not be deleted was on the list although someone could still bring it back,
   and the next restore would have deleted it.
+- After the second review: the database completes the list of deletions, so a lost or damaged line does not matter until a restore. `delete-again` is confirmed with a code made of the documents that it showed.
