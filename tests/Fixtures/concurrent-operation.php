@@ -63,6 +63,7 @@ try {
             'answer' => $service(SocialAssessmentService::class)->update($actor, SocialAssessment::findOrFail($firstId), ['values' => [$secondId => 'late']]),
             'classify' => $service(ClassificationAssignmentService::class)->assign($actor, ['family_id' => $firstId, 'classification_id' => $secondId, 'reason' => 'x']),
             'suspend' => $service(EligibilityService::class)->decide($actor, ['family_id' => $firstId, 'assistance_type_id' => $secondId, 'status' => 'suspended', 'rationale' => 'x']),
+            'post-with-reversal' => $service(TransactionService::class)->post($actor, FinancialTransaction::findOrFail($firstId), ['version' => 1, 'with_reversal_id' => $secondId]),
             'post-transaction' => $service(TransactionService::class)->post($actor, FinancialTransaction::findOrFail($firstId), ['version' => $secondId]),
             'reverse-transaction' => $service(ReversalService::class)->reverse($actor, FinancialTransaction::findOrFail($firstId), ['kind' => 'correction', 'reason' => 'x', 'client_reference' => $secondId]),
             'record-income' => $service(TransactionService::class)->record($actor, json_decode($firstId, true)),

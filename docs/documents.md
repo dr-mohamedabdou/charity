@@ -4,7 +4,7 @@ Receipts, invoices and other evidence for financial transactions. The approved d
 [financial-documents-design.md](architecture/financial-documents-design.md). Code: `app/Domain/Documents`.
 
 **Files can be uploaded, are scanned, can be downloaded, count as evidence once someone accepted them, and can be removed, deleted and restored (phases 6D.1 to 6D.5).**
-**This is not permission to use real documents.** The independent review (6D.6), by another AI agent, found mistakes that were fixed since. A second review of those fixes found smaller ones, also fixed; nobody has reviewed these last fixes yet. And for each installation someone must have set up
+**This is not permission to use real documents.** The independent review (6D.6), by another AI agent, found mistakes that were fixed since. A second review of those fixes found smaller ones, and so did a review of all of Milestone 6, also fixed. All reviews were by AI agents, and nobody has reviewed the last fixes yet. And for each installation someone must have set up
 [backups of the files, the key and the list](#backups), carried out [one restore](#after-going-back-to-a-backup) with them, and had the
 [period](#how-long-documents-are-kept) confirmed.
 
@@ -463,7 +463,7 @@ names it there and in the security log, as `document_file.missing`, `.damaged`, 
 ## After going back to a backup
 
 This adds to [Going back to a backup](assistance.md#going-back-to-a-backup). Follow the steps there, with these additions. Put the passphrase of the backups into `/root/backup-passphrase`, readable only by root. **Stop the four timers first**, and start them only at the very end.
-Do not run `documents:scan` before either, except with `--check`: it deletes what was decided to be deleted, and **the restored database does not know of a hold, or of a document brought back, since the backup.**
+Do not run `documents:scan` before [the first scan](#the-first-scan-after-a-restore) either, except with `--check`: it deletes what was decided to be deleted, and **the restored database does not know of a hold, or of a document brought back, since the backup.**
 
 **Before step 2: save the list** of deleted documents from the old server, if it can still be read. It is newer than any copy.
 
@@ -507,23 +507,42 @@ If only the database was damaged, still do not use the present files without com
 - **Missing or damaged:** look for the file in the old folder and in other backups. Files never change, so any copy that passes this check is the right one. If there is none, tell the organization: the transaction needs its evidence again.
 - **"Files without a record"** were uploaded after the backup of the database. Their record is lost, and with it the transaction that they belong to. Keep the old folder and database until step 6 is done.
 
-**In step 6: repeat what was lost**, in the order of the log, before anyone else uses the application, and **holds first**:
+**In step 6: repeat what was lost**, before anyone else uses the application and once access is right again (6.1), in three passes:
+
+1. Through the whole log: holds, and documents brought back.
+2. [The first scan](#the-first-scan-after-a-restore).
+3. Everything else in the order of the log, together with [finance](finance.md#after-going-back-to-a-backup).
 
 | In the security log | What to do |
 |---|---|
-| `financial_document_hold.placed`, `.released` | Place or release it again. The reason is in the old database |
+| `financial_document_hold.placed`, `.released` | Place or release it again, so that it is as it was at the end. The reason is in the old database. For a transaction that is itself lost, do it in the third pass |
 | `financial_document_period.set` | Set it again |
-| `financial_document.restored` | If the restored database still calls it `removed`, **first place its transaction on hold**, or the first run after the timers start can delete it for good. Then have it brought back, which works after the 30 days too while on hold, and then release the hold |
+| `financial_document.restored` | If the restored database still calls it `removed`, **first place its transaction on hold**, or the first scan can delete it for good. Then have it brought back, which works after the 30 days too while on hold, and then release the hold. If its transaction or its record is lost as well, there is nothing to bring back: upload it again in the third pass |
 | `financial_document.removed`, `.deletion_requested`, `.deletion_declined` | Ask the people to do it again, if it still matters |
 | `financial_document.contents_deleted` | Nothing: `delete-again` did it |
 | `.deletion_confirmed` without `.contents_deleted` | Two people decide again |
 | `financial_document.downloaded` | Nothing. But the history no longer shows who had the file. Keep the log |
-| Uploads, acceptances, rejections, rules | Upload and decide again. An uploaded file is not found through the log alone; people may still have the receipt |
+| Uploads, acceptances, rejections, rules | Upload and decide again, at their place in the log. **A new upload must be scanned before it can be accepted**, and an expense may need accepted evidence before it is posted again: run the scan by hand each time. An uploaded file is not found through the log alone; people may still have the receipt |
 
-Then run `php artisan documents:check` once more. **What it still says the next run deletes must be right**: compare each with the log, and place a hold where in doubt.
-For those marked `unscannable`, the log does not help, because it does not name scans that found nothing. Such a file may have been scanned clean since the backup. So place its transaction on hold, let `documents:scan --again` try it once the timers run, and release the hold after that.
+### The first scan after a restore
 
-**At the end** confirm that the files belong to this database. Only then are those without a record leftovers, which are **deleted 30 days later**:
+After the first pass, run `php artisan documents:check` once more. **What it still says the next run deletes must be right**: compare each with the log, and place a hold where in doubt.
+For those marked `unscannable`, the log does not help, because it does not name scans that found nothing. Such a file may have been scanned clean since the backup. So place its transaction on hold, run `documents:scan --again` after the scan below, and release the hold after that.
+
+Only then run it by hand, like the commands after step 5. It deletes what `check` named, and scans what waits:
+
+```bash
+systemd-run --pipe --wait -p User=www-data -p WorkingDirectory=/srv/charity -p EnvironmentFile=/etc/charity/scanner.env php artisan documents:scan
+```
+
+From then on it can run as often as the third pass needs it. Leave the timers off: the clean-up must wait until the end.
+
+**If a rule asks for evidence before posting and the receipt cannot be found**, the transaction cannot be posted again, and neither can what depends on it. The organization decides whether to add a rule with
+`follow_up` for that kind and amount. It stays on record, and the transaction is listed as missing evidence. Afterwards the organization adds the old rule again.
+
+### The end of a restore
+
+Confirm that the files belong to this database. Only then are those without a record leftovers, which are **deleted 30 days later**:
 
 ```bash
 systemd-run --pipe --wait -p User=www-data -p WorkingDirectory=/srv/charity -p EnvironmentFile=/etc/charity/scanner.env php artisan documents:clean-up --accept-database

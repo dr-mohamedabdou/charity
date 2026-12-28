@@ -239,6 +239,9 @@ class DocumentStore
 
     private function paths(string $tenantId, string $documentId): array
     {
+        // PHP remembers that a file was there, also after another program deleted it.
+        clearstatcache();
+
         return array_filter([$this->path($tenantId, $documentId), $this->pathAside($tenantId, $documentId)], is_file(...));
     }
 

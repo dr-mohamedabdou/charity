@@ -48,6 +48,20 @@ trait RunsConcurrently
         return $connection;
     }
 
+    /** Laravel calls this after each test. After a failure, an open transaction would block the clean-up, and with it every later test. */
+    protected function tearDownRunsConcurrently(): void
+    {
+        foreach ($this->connections as $connection) {
+            try {
+                pg_close($connection);
+            } catch (Error) {
+                // Closed by the test.
+            }
+        }
+
+        $this->connections = [];
+    }
+
     /** A role sees only its own sessions wait, so name the connection of the role that does. */
     private function waitUntilBlocked(int $sessions, ?string $connection = null): void
     {
@@ -59,15 +73,6 @@ trait RunsConcurrently
             }
 
             usleep(100_000);
-        }
-
-        // An open transaction would block the clean-up, and with it every later test.
-        foreach ($this->connections as $connection) {
-            try {
-                pg_close($connection);
-            } catch (Error) {
-                // Closed by the test.
-            }
         }
 
         $this->fail('The sessions never waited for each other.');

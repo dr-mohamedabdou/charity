@@ -93,6 +93,12 @@ class TransactionService extends FinanceService
         try {
             return $this->transaction(function () use ($actor, $transaction, $attributes) {
                 $data = Validator::make($attributes, ['version' => ['required', 'integer'], 'with_reversal_id' => ['nullable', 'uuid']])->validate();
+
+                // Both before the accounts, like someone who posts only the reversal. Otherwise each could wait for the other.
+                if (isset($data['with_reversal_id'])) {
+                    FinancialTransaction::whereKey([$transaction->id, $data['with_reversal_id']])->orderBy('id')->lockForUpdate()->get('id');
+                }
+
                 $transaction = $this->lockDraft($transaction);
                 $accounts = $this->lockAccounts($actor, self::POST, $transaction->accountIds());
                 $this->ensure((int) $data['version'] === $transaction->version, 'version', self::CHANGED);
@@ -252,7 +258,7 @@ class TransactionService extends FinanceService
      */
     protected function ensureBooksAreOpen(array $drafts): void
     {
-        // Shared with other postings; a closing waits for it. Taken before the number, always in this order.
+        // Shared with other postings; a closing waits for it. Taken before PostgreSQL gives out the number, always in this order.
         DB::select('select pg_advisory_xact_lock_shared(hashtextextended(?, 0))', [$this->closingLock()]);
         // The same for the rules on evidence, which PostgreSQL applies.
         DB::select('select pg_advisory_xact_lock_shared(hashtextextended(?, 0))', ["financial_document_rules:{$this->context->id()}"]);
@@ -297,20 +303,13 @@ class TransactionService extends FinanceService
         $this->ensure($change >= 0 || $account->allows_overdraft || $account->balance() + $change >= 0, 'amount', 'The account does not hold enough money.');
     }
 
+    /** PostgreSQL gives it a number. */
     protected function markPosted(User $actor, FinancialTransaction $draft): void
     {
         $draft->forceFill([
-            'status' => TransactionStatus::Posted, 'transaction_number' => $this->nextNumber($draft),
+            'status' => TransactionStatus::Posted,
             'posted_by_user_id' => $actor->id, 'posted_at' => now(),
         ])->save();
         $this->log('financial_transaction.posted', $actor, $draft->id);
-    }
-
-    /** The lock is held until the end of the request, so numbers neither repeat nor skip. */
-    private function nextNumber(FinancialTransaction $transaction): int
-    {
-        DB::select('select pg_advisory_xact_lock(hashtextextended(?, 0))', ["financial_transaction_number:{$transaction->tenant_id}"]);
-
-        return (int) FinancialTransaction::max('transaction_number') + 1;
     }
 }

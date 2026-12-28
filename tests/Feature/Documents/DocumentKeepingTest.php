@@ -918,6 +918,23 @@ class DocumentKeepingTest extends FinanceTestCase
         $this->assertThrows(fn () => $store->delete($this->tenantA->id, $two), RuntimeException::class, 'could not be deleted');
     }
 
+    public function test_a_file_that_goes_between_the_look_and_the_deletion_is_no_failure(): void
+    {
+        $id = $this->clean($this->expense());
+        $store = new class extends DocumentStore
+        {
+            protected function unlink(string $path): bool
+            {
+                // PHP notices only what it deletes itself. Anything that looks at another file in between would hide that.
+                exec('rm '.escapeshellarg($path));
+
+                return parent::unlink($path);
+            }
+        };
+        $this->assertFalse($store->delete($this->tenantA->id, $id));
+        $this->assertTrue($store->isGone($this->tenantA->id, $id));
+    }
+
     /** After a restore, the database may not know that such a file was found clean or put on hold since. */
     public function test_the_comparison_names_files_that_go_because_they_cannot_be_scanned(): void
     {

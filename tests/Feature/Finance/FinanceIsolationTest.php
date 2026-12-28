@@ -183,12 +183,18 @@ class FinanceIsolationTest extends FinanceTestCase
         // Nothing is edited in the act of posting, and a status comes with who and when.
         $draft = $this->draft(null, $box, 5);
         $posting = ['status' => 'posted', 'transaction_number' => 99, 'posted_at' => now(), 'posted_by_user_id' => $this->poster->id];
-        foreach ([['amount' => 6], ['transaction_date' => '2026-06-09'], ['destination_account_id' => $this->account('I')->id], ['description' => 'x'], ['method' => 'cash'], ['counterparty_name' => 'x'], ['version' => 2], ['posted_at' => null], ['transaction_number' => null],
+        foreach ([['amount' => 6], ['transaction_date' => '2026-06-09'], ['destination_account_id' => $this->account('I')->id], ['description' => 'x'], ['method' => 'cash'], ['counterparty_name' => 'x'], ['version' => 2], ['posted_at' => null],
             ['cancelled_at' => now(), 'cancelled_by_user_id' => $this->admin->id], ['status' => 'x']] as $values) {
             $this->assertSqlState(self::CHECK, $update($draft, [...$posting, ...$values]));
         }
         $this->assertSqlState(self::CHECK, $update($draft, ['status' => 'cancelled']));
-        $this->assertSqlState(self::UNIQUE_VIOLATION, $update($draft, [...$posting, 'transaction_number' => 1]));
+        // PostgreSQL gives out the number, whatever is asked for. Otherwise the highest one could be used up.
+        foreach ([['transaction_number' => 2147483647], ['transaction_number' => 1], ['transaction_number' => null], []] as $values) {
+            $next = $this->draft(null, $box, 5);
+            $this->assertSame(1, $update($next, [...array_diff_key($posting, ['transaction_number' => 0]), ...$values])());
+        }
+        $this->assertSqlState(self::CHECK, $update($draft, ['transaction_number' => 6]));
+        $this->assertSame(range(1, 6), $this->inA(fn () => DB::table('financial_transactions')->where('status', 'posted')->orderBy('transaction_number')->pluck('transaction_number')->all())());
 
         $this->inA(function () {
             $ended = fn () => DB::table('financial_account_assignments')->where('id', $this->a['financial_account_assignments']['id']);

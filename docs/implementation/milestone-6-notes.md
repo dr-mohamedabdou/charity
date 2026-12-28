@@ -118,3 +118,5 @@ were built last.
 - The database records that a file is deleted before the file is, and the list names it in between. The other way round, a file that could not be deleted was on the list although someone could still bring it back,
   and the next restore would have deleted it.
 - After the second review: the database completes the list of deletions, so a lost or damaged line does not matter until a restore. `delete-again` is confirmed with a code made of the documents that it showed.
+- After the review of the whole milestone: PostgreSQL gives out the numbers of transactions. The application did before, so with direct SQL the highest number could be used up, and then nothing could be posted.
+- After a restore, the scan runs by hand between two passes through the log, because new uploads need it, and because it deletes, holds must be back first.

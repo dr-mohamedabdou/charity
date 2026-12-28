@@ -180,6 +180,24 @@ class FinanceConcurrencyTest extends FinanceTestCase
         $this->withDatabaseTenant($this->tenantA, fn () => $this->assertSame(range(1, 10), DB::table('financial_transactions')->orderBy('transaction_number')->pluck('transaction_number')->all()));
     }
 
+    /** One corrects an opening balance, and the other posts only the reversal of the wrong one. */
+    public function test_a_corrected_opening_balance_and_its_reversal_at_once(): void
+    {
+        $box = $this->account();
+        $wrong = $this->postDraft($this->opening($box, 100));
+        [$right, $reversal] = [$this->opening($box, 150), $this->reversed($wrong)];
+        $this->admin = $this->poster;
+        // Has the reversal, and next wants the account.
+        $other = $this->connect();
+        pg_query_params($other, 'select 1 from financial_transactions where id = $1 for update', [$reversal->id]);
+        $process = $this->startProcess('post-with-reversal', $right->id, $reversal->id);
+        $this->waitUntilBlocked(1);
+        $this->assertNotFalse(pg_query_params($other, 'select 1 from financial_accounts where id = $1 for update', [$box->id]), pg_last_error($other));
+        pg_query($other, 'commit');
+        $this->assertSame('done', $this->outcome($process));
+        $this->assertSame(15000, $this->balance($box));
+    }
+
     private function post100(FinancialAccount $account): void
     {
         $this->postDraft($this->opening($account, 100));
