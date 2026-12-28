@@ -151,9 +151,22 @@ class BeforeSetupTest extends PaymentTestCase
         $state = fn () => [$this->owner()->table('migrations')->orderBy('id')->pluck('migration')->all(),
             $this->owner()->select("select table_name, column_name from information_schema.columns where table_schema = 'public' order by 1, 2"),
             $this->owner()->select('select tgrelid::regclass::text, tgname from pg_trigger where not tgisinternal order by 1, 2'), $this->rows('financial_setups'), $this->rows('assistance_distributions')];
-        $before = $state();
-        $this->assertSqlState('23514', fn () => Artisan::call('migrate:rollback', ['--database' => 'pgsql_owner', '--force' => true, '--step' => 12]));
-        $this->assertEquals($before, $state());
+        $complete = $state();
+        $rollBack = fn (int $steps) => Artisan::call('migrate:rollback', ['--database' => 'pgsql_owner', '--force' => true, '--step' => $steps]);
+
+        // Proving who is signed in does not depend on finance, so it can be undone by itself.
+        $rollBack(3);
+
+        try {
+            $before = $state();
+            $this->assertCount(count($complete[0]) - 3, $before[0]);
+            $this->assertSqlState('23514', fn () => $rollBack(12));
+            $this->assertEquals($before, $state());
+        } finally {
+            Artisan::call('migrate', ['--database' => 'pgsql_owner', '--force' => true]);
+        }
+
+        $this->assertEquals($complete, $state());
     }
 
     public function test_what_a_closing_covered_cannot_be_lost_by_rolling_back(): void
@@ -206,7 +219,7 @@ class BeforeSetupTest extends PaymentTestCase
             $before = $read();
             $this->assertCount(4, $before[1]);
             $migrations = array_map(fn ($path) => require $path, [...glob(database_path('migrations/2026_12_31_*.php')), ...glob(database_path('migrations/2027_*.php'))]);
-            $this->assertCount(16, $migrations);
+            $this->assertCount(19, $migrations);
             array_map(fn ($migration) => $migration->down(), array_reverse($migrations));
             $this->assertEquals($before, $read());
             array_map(fn ($migration) => $migration->up(), $migrations);

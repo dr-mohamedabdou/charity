@@ -1,5 +1,6 @@
 <?php
 
+use App\Domain\Identity\Middleware\PresentSignIn;
 use App\Domain\Tenancy\Middleware\ResolveTenant;
 use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
 use Illuminate\Database\QueryException;
@@ -16,7 +17,7 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        $middleware->alias(['tenant' => ResolveTenant::class]);
+        $middleware->alias(['tenant' => ResolveTenant::class, 'signed-in' => PresentSignIn::class]);
 
         // Authentication and route-model binding read tenant-owned tables.
         $middleware->prependToPriorityList(before: AuthenticatesRequests::class, prepend: ResolveTenant::class);

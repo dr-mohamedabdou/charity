@@ -6,6 +6,7 @@ use App\Domain\Identity\Models\Permission;
 use App\Domain\Identity\Models\Role;
 use App\Domain\Identity\Models\User;
 use App\Domain\Identity\Services\IdentityProvisioner;
+use App\Domain\Identity\Services\SignIns;
 use App\Domain\Tenancy\Models\Tenant;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
@@ -83,6 +84,21 @@ abstract class IdentityTestCase extends TenancyTestCase
     protected function attachRole(User $user, Role $role): void
     {
         DB::table('user_roles')->insert(['tenant_id' => $user->tenant_id, 'user_id' => $user->id, 'role_id' => $role->id]);
+    }
+
+    /** Requests from now on are made as this user, who really signed in as far as PostgreSQL knows. */
+    protected function signedInAs(User $user): static
+    {
+        return $this->withSession([SignIns::SESSION_KEY => $this->openSignIn($user)])->actingAs($user);
+    }
+
+    /** Skips only the checking of the password. */
+    protected function openSignIn(User $user): ?string
+    {
+        $signIns = $this->app->make(SignIns::class);
+        $found = $signIns->findPassword($user->tenant_id, $user->email);
+
+        return $found === null ? null : $signIns->open((clone $user)->setRawAttributes([...$user->getAttributes(), 'password' => $found->password_hash]));
     }
 
     protected function assertForbidden(callable $callback, string $message = ''): void

@@ -22,7 +22,7 @@ class AuthenticationTest extends IdentityTestCase
 
         $this->user = $this->createUser($this->tenantA, 'user@a.test', ['branches.view'], ['A1']);
 
-        Route::middleware(['web', 'tenant', 'auth', 'auth.session'])->group(function () {
+        Route::middleware(['web', 'tenant', 'auth', 'signed-in'])->group(function () {
             Route::get('/probe/branches/{branch}', fn (Branch $branch) => $branch->code)->middleware('can:branches.view,branch');
             Route::get('/probe/users', fn () => 'ok')->middleware('can:users.view');
         });

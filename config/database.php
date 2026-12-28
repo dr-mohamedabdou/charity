@@ -140,6 +140,24 @@ return [
             'sslmode' => env('DB_SSLMODE', 'prefer'),
         ],
 
+        // Signs people in, and nothing else. The runtime role cannot.
+        'pgsql_auth' => [
+            'driver' => 'pgsql',
+            'url' => env('DB_AUTH_URL'),
+            'host' => env('DB_HOST', '127.0.0.1'),
+            'port' => env('DB_PORT', '5432'),
+            'database' => env('DB_DATABASE', 'charity'),
+            'username' => env('DB_AUTH_USERNAME', 'charity_auth'),
+            'password' => env('DB_AUTH_PASSWORD', ''),
+            'charset' => env('DB_CHARSET', 'utf8'),
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'search_path' => 'public',
+            'timezone' => 'UTC',
+            'isolation_level' => 'read committed',
+            'sslmode' => env('DB_SSLMODE', 'prefer'),
+        ],
+
         'sqlsrv' => [
             'driver' => 'sqlsrv',
             'url' => env('DB_URL'),

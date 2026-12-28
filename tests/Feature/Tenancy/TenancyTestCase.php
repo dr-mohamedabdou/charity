@@ -65,6 +65,7 @@ abstract class TenancyTestCase extends TestCase
     {
         DB::disconnect('pgsql');
         DB::disconnect('pgsql_owner');
+        DB::disconnect('pgsql_auth');
 
         parent::tearDown();
     }

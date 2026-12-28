@@ -56,7 +56,7 @@ class AssistanceAccessTest extends AssistanceTestCase
         $this->app['auth']->forgetGuards();
 
         foreach ($routes as [, $method, $path, $data]) {
-            $response = $this->actingAs($administrator)->json($method, 'http://charity-b.charity.test'.$path, $data);
+            $response = $this->signedInAs($administrator)->json($method, 'http://charity-b.charity.test'.$path, $data);
 
             if (preg_match('/[0-9a-f-]{36}/', $path) || isset($data['family_id'])) {
                 $this->assertSame(404, $response->status(), "{$method} {$path}");
@@ -67,10 +67,10 @@ class AssistanceAccessTest extends AssistanceTestCase
 
         // The administrator's own family and workflow with tenant A's definitions.
         $own = $this->family('F1', 'B1', $this->tenantB);
-        $post = fn (string $path, array $data) => $this->actingAs($administrator)->json('POST', 'http://charity-b.charity.test'.$path, $data);
+        $post = fn (string $path, array $data) => $this->signedInAs($administrator)->json('POST', 'http://charity-b.charity.test'.$path, $data);
         $post('/assistance-requests', ['family_id' => $own->id, 'assistance_type_id' => $this->food->id])->assertJsonValidationErrors('assistance_type_id');
         $post('/approval-workflows', ['name' => 'x', 'assistance_type_id' => $this->food->id])->assertJsonValidationErrors('assistance_type_id');
-        $workflow = $this->actingAs($administrator)->json('GET', 'http://charity-b.charity.test/approval-workflows')->json('0.id');
+        $workflow = $this->signedInAs($administrator)->json('GET', 'http://charity-b.charity.test/approval-workflows')->json('0.id');
         $this->json('PUT', "http://charity-b.charity.test/approval-workflows/{$workflow}/draft", ['steps' => [['name' => 'x', 'role_id' => $this->roleOf($this->checker)]]])
             ->assertJsonValidationErrors('steps.0.role_id');
     }

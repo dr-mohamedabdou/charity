@@ -65,7 +65,7 @@ class SocialAssessmentAccessTest extends SocialAssessmentTestCase
         $this->app['auth']->forgetGuards();
 
         foreach ($routes as [$method, $path, $data]) {
-            $response = $this->actingAs($administrator)->json($method, 'http://charity-b.charity.test'.$path, $data);
+            $response = $this->signedInAs($administrator)->json($method, 'http://charity-b.charity.test'.$path, $data);
 
             if (preg_match('/[0-9a-f-]{36}/', $path) || isset($data['family_id'])) {
                 $response->assertNotFound();
@@ -78,7 +78,7 @@ class SocialAssessmentAccessTest extends SocialAssessmentTestCase
         $own = $this->family('F1', 'B1', $this->tenantB);
         foreach ([['/classification-assignments', 'classification_id'], ['/eligibility-decisions', 'assistance_type_id']] as [$path, $field]) {
             $data = collect($routes)->first(fn ($route) => $route[0] === 'POST' && $route[1] === $path)[2];
-            $this->actingAs($administrator)->json('POST', 'http://charity-b.charity.test'.$path, [...$data, 'family_id' => $own->id])->assertJsonValidationErrors($field);
+            $this->signedInAs($administrator)->json('POST', 'http://charity-b.charity.test'.$path, [...$data, 'family_id' => $own->id])->assertJsonValidationErrors($field);
         }
     }
 
